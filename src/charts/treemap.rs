@@ -105,14 +105,21 @@ fn edge(color: Color) -> Color {
     }
 }
 
+impl Treemap<'_> {
+    /// The tile of each node in `area`, in node order.
+    pub fn tiles(&self, area: Rect) -> Vec<Rect> {
+        let values: Vec<u64> = self.nodes.iter().map(|n| n.value).collect();
+        squarify(&values, area)
+    }
+}
+
 impl Widget for Treemap<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let area = clip(area, buf);
         if area.is_empty() {
             return;
         }
-        let values: Vec<u64> = self.nodes.iter().map(|n| n.value).collect();
-        for (node, tile) in self.nodes.iter().zip(squarify(&values, area)) {
+        for (node, tile) in self.nodes.iter().zip(self.tiles(area)) {
             if tile.is_empty() {
                 continue;
             }

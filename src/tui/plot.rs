@@ -252,40 +252,43 @@ pub fn timeline(
     (layers, samples)
 }
 
-/// One tile per entry in `names`, coloured by its largest kind; `selected` is lit.
-pub fn entry_tiles(
+/// One tile per entry in `names` that is there now, coloured by its largest kind, beside
+/// its name; `selected` is lit.
+pub fn entry_tiles<'a>(
     current: &Snapshot,
     source: Source,
-    names: &[&str],
+    names: &[&'a str],
     selected: Option<&str>,
     theme: &Theme,
-) -> Vec<TreemapNode> {
+) -> (Vec<&'a str>, Vec<TreemapNode>) {
     names
         .iter()
         .filter_map(|&name| {
             let project = find(current, source, name)?;
-            Some(TreemapNode {
+            let node = TreemapNode {
                 label: name.to_owned(),
                 value_text: size(project.total()),
                 color: theme.kind(project.top_kind().unwrap_or(Kind::Other)),
                 value: project.total(),
                 selected: selected == Some(name),
-            })
+            };
+            Some((name, node))
         })
-        .collect()
+        .unzip()
 }
 
-/// One tile per item of `entry` in `paths`, coloured by its kind; `selected` is lit.
-pub fn item_tiles(
+/// One tile per item of `entry` in `paths` that is there now, coloured by its kind, beside
+/// its path; `selected` is lit.
+pub fn item_tiles<'a>(
     current: &Snapshot,
     source: Source,
     entry: &str,
-    paths: &[&str],
+    paths: &[&'a str],
     selected: Option<&str>,
     theme: &Theme,
-) -> Vec<TreemapNode> {
+) -> (Vec<&'a str>, Vec<TreemapNode>) {
     let Some(project) = find(current, source, entry) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     paths
         .iter()
@@ -295,15 +298,16 @@ pub fn item_tiles(
                 Some("") | None => item.kind.label().to_owned(),
                 Some(last) => last.to_owned(),
             };
-            Some(TreemapNode {
+            let node = TreemapNode {
                 label,
                 value_text: size(item.bytes),
                 color: theme.kind(item.kind),
                 value: item.bytes,
                 selected: selected == Some(path),
-            })
+            };
+            Some((path, node))
         })
-        .collect()
+        .unzip()
 }
 
 /// What changed since the baseline.

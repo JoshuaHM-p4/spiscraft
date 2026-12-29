@@ -9,7 +9,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Widget, Wrap};
 
-use super::draw::PanelBox;
+use super::draw::{PanelBox, group};
+use super::mouse::{Hits, Target};
 use super::{App, Effect, cycle};
 use crate::config::{Baseline, Chart, GraphSymbol, Panel, SPLIT, Scale};
 use crate::history::home_dir;
@@ -56,13 +57,14 @@ enum Setting {
     Baseline,
     Tree,
     Animations,
+    Mouse,
     MeasureAgents,
     Split,
     Show(Panel),
     Root,
 }
 
-const SETTINGS: [Setting; 16] = [
+const SETTINGS: [Setting; 17] = [
     Setting::Theme,
     Setting::ThemeBackground,
     Setting::Chart,
@@ -72,6 +74,7 @@ const SETTINGS: [Setting; 16] = [
     Setting::Baseline,
     Setting::Tree,
     Setting::Animations,
+    Setting::Mouse,
     Setting::MeasureAgents,
     Setting::Split,
     Setting::Show(Panel::Disk),
@@ -93,6 +96,7 @@ impl Setting {
             Setting::Baseline => "compare with",
             Setting::Tree => "tree view",
             Setting::Animations => "animations",
+            Setting::Mouse => "mouse",
             Setting::MeasureAgents => "measure agents",
             Setting::Split => "left column width",
             Setting::Show(Panel::Disk) => "disk panel",
@@ -154,7 +158,8 @@ impl Menu {
         }
     }
 
-    fn cursor(&self) -> usize {
+    /// The selected row of the section shown.
+    pub(super) fn cursor(&self) -> usize {
         self.cursors[self.section as usize]
     }
 
@@ -162,12 +167,50 @@ impl Menu {
         let last = self.len() - 1;
         self.cursors[self.section as usize] = at.min(last);
     }
+
+    pub(super) fn select(&mut self, row: usize) {
+        self.note = None;
+        self.set_cursor(row);
+    }
+
+    /// Moves the selection `by` rows, stopping at the ends.
+    pub(super) fn step(&mut self, by: isize) {
+        self.select(self.cursor().saturating_add_signed(by));
+    }
+
+    pub(super) fn show(&mut self, section: Section) {
+        self.note = None;
+        self.section = section;
+    }
+
+    /// Whether a key or a directory is awaited.
+    pub(super) fn waiting(&self) -> bool {
+        self.mode != Mode::Browse
+    }
+
+    /// Stops waiting for a key or a directory.
+    pub(super) fn browse(&mut self) {
+        self.mode = Mode::Browse;
+    }
 }
 
 /// The help overlay's scroll position.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Help {
     scroll: u16,
+}
+
+impl Help {
+    /// Scrolls `lines` lines down per step of `by`, or up when it is negative. Drawing keeps
+    /// it inside the text.
+    pub(super) fn scroll_by(&mut self, by: isize, lines: u16) {
+        let lines = lines.saturating_mul(by.unsigned_abs() as u16);
+        self.scroll = if by < 0 {
+            self.scroll.saturating_sub(lines)
+        } else {
+            self.scroll.saturating_add(lines)
+        };
+    }
 }
 
 fn chart_description(chart: Chart) -> &'static str {
@@ -229,7 +272,7 @@ impl App {
     }
 
     /// Closes the menu and saves the config. A failed save shows in the footer.
-    fn close_menu(&mut self) {
+    pub(super) fn close_menu(&mut self) {
         self.overlay = super::Overlay::None;
         self.save_config();
     }
@@ -301,29 +344,7 @@ impl App {
                 }
             }
             Nav::Close => open = false,
-            Nav::Less | Nav::More | Nav::Activate => {
-                let forward = self.nav(key) != Nav::Less;
-                match menu.section {
-                    Section::Options => {
-                        let setting = SETTINGS[menu.cursor()];
-                        if setting == Setting::Root {
-                            if self.nav(key) == Nav::Activate {
-                                menu.mode = Mode::Editing {
-                                    text: String::new(),
-                                };
-                            }
-                        } else {
-                            self.change(setting, forward, &menu.themes);
-                        }
-                    }
-                    Section::Keys if self.nav(key) != Nav::Less => {
-                        menu.mode = Mode::Binding {
-                            action: ACTIONS[menu.cursor()].action,
-                        };
-                    }
-                    Section::Keys => {}
-                }
-            }
+            nav @ (Nav::Less | Nav::More | Nav::Activate) => self.change_row(&mut menu, nav),
             Nav::Restore if menu.section == Section::Keys => {
                 let action = ACTIONS[menu.cursor()].action;
                 self.config.keys.remove(action.id());
@@ -341,6 +362,35 @@ impl App {
             self.close_menu();
         }
         effect
+    }
+
+    /// Changes the selected option one step back for [`Nav::Less`] and forward otherwise,
+    /// starts typing the project directory for [`Nav::Activate`], or waits for the key to
+    /// bind to the selected action.
+    fn change_row(&mut self, menu: &mut Menu, nav: Nav) {
+        match menu.section {
+            Section::Options => match SETTINGS[menu.cursor()] {
+                Setting::Root if nav == Nav::Activate => {
+                    menu.mode = Mode::Editing {
+                        text: String::new(),
+                    }
+                }
+                Setting::Root => {}
+                setting => self.change(setting, nav != Nav::Less, &menu.themes),
+            },
+            Section::Keys if nav != Nav::Less => {
+                menu.mode = Mode::Binding {
+                    action: ACTIONS[menu.cursor()].action,
+                };
+            }
+            Section::Keys => {}
+        }
+    }
+
+    /// What enter does on the selected row.
+    pub(super) fn activate(&mut self, menu: &mut Menu) {
+        menu.note = None;
+        self.change_row(menu, Nav::Activate);
     }
 
     /// Binds `key` to `action` unless another action has it.
@@ -412,6 +462,7 @@ impl App {
                 c.animations = !c.animations;
                 self.animation = super::Animation::Settled;
             }
+            Setting::Mouse => c.mouse = !c.mouse,
             Setting::MeasureAgents => c.agents = !c.agents,
             Setting::Split if forward => c.split = (c.split + 5).min(*SPLIT.end()),
             Setting::Split => c.split = c.split.saturating_sub(5).max(*SPLIT.start()),
@@ -446,6 +497,7 @@ impl App {
             Setting::Baseline => self.baseline_label().to_owned(),
             Setting::Tree => on_off(c.tree).to_owned(),
             Setting::Animations => on_off(c.animations).to_owned(),
+            Setting::Mouse => on_off(c.mouse).to_owned(),
             Setting::MeasureAgents => format!("{} from the next scan", on_off(c.agents)),
             Setting::Split => format!("{}%", c.split),
             Setting::Show(panel) => if self.shown(panel) { "shown" } else { "hidden" }.to_owned(),
@@ -512,14 +564,16 @@ impl App {
         Line::from(spans)
     }
 
-    /// A centred box `width` by `height`, clipped to `area`, cleared, and drawn.
+    /// A centred box `width` by `height`, clipped to `area`, cleared, and drawn, that is
+    /// `target` under the mouse.
     fn overlay_box(
         &self,
         buf: &mut Buffer,
         area: Rect,
-        width: u16,
-        height: u16,
+        (width, height): (u16, u16),
         title: &str,
+        target: Target,
+        hits: &mut Hits,
     ) -> Rect {
         let (w, h) = (width.min(area.width), height.min(area.height));
         let rect = Rect::new(
@@ -532,21 +586,23 @@ impl App {
         if let (Some(bg), true) = (self.theme.main_bg, self.config.theme_background) {
             buf.set_style(rect, Style::new().bg(bg));
         }
+        hits.push(rect, target);
         let mut panel = PanelBox::new(self.theme.title);
         panel
             .top_left
-            .push(vec![self.plain(title.to_owned(), true)]);
-        panel.draw(buf, rect)
+            .push(group(vec![self.plain(title.to_owned(), true)], None));
+        panel.draw(buf, rect, hits)
     }
 
-    pub(super) fn draw_menu(&self, buf: &mut Buffer, area: Rect, menu: &Menu) {
+    pub(super) fn draw_menu(&self, buf: &mut Buffer, area: Rect, menu: &Menu, hits: &mut Hits) {
         let t = &self.theme;
         let header = self.menu_header(area);
         let rows = menu.len() as u16;
         let wanted_height = header.len() as u16 + MENU_ROWS - SETTINGS.len() as u16
             + rows.min(SETTINGS.len() as u16);
         let wanted_width = header.iter().map(Line::width).max().unwrap_or(0).max(64) as u16 + 2;
-        let inner = self.overlay_box(buf, area, wanted_width, wanted_height, "menu");
+        let size = (wanted_width, wanted_height);
+        let inner = self.overlay_box(buf, area, size, "menu", Target::Menu, hits);
         if inner.is_empty() {
             return;
         }
@@ -574,13 +630,16 @@ impl App {
             }
         };
         if y < inner.bottom() {
-            let tabs = Line::from(vec![
-                tab("options", menu.section == Section::Options),
-                Span::raw("  "),
-                tab("keys", menu.section == Section::Keys),
-            ]);
+            let options = tab("options", menu.section == Section::Options);
+            let keys = tab("keys", menu.section == Section::Keys);
+            let (options_width, keys_width) = (options.width() as u16, keys.width() as u16);
+            let tabs = Line::from(vec![options, Span::raw("  "), keys]);
             let x = inner.x + inner.width.saturating_sub(tabs.width() as u16) / 2;
             buf.set_line(x, y, &tabs, inner.width);
+            let options_at = Rect::new(x, y, options_width, 1);
+            hits.push(options_at, Target::MenuSection(Section::Options));
+            let keys_at = Rect::new(x + options_width + 2, y, keys_width, 1);
+            hits.push(keys_at, Target::MenuSection(Section::Keys));
         }
         y += 2;
         let footer_rows = 3;
@@ -599,6 +658,7 @@ impl App {
                 Style::new().fg(t.main_fg)
             };
             let row = Rect::new(inner.x, y, inner.width, 1);
+            hits.push(row, Target::MenuRow(i));
             if selected {
                 buf.set_style(row, line_style);
             }
@@ -680,7 +740,7 @@ impl App {
         ))]
     }
 
-    pub(super) fn draw_help(&self, buf: &mut Buffer, area: Rect, help: &mut Help) {
+    pub(super) fn draw_help(&self, buf: &mut Buffer, area: Rect, help: &mut Help, hits: &mut Hits) {
         let t = &self.theme;
         let mut lines: Vec<Line> = Vec::new();
         let heading = Style::new().fg(t.title).add_modifier(Modifier::BOLD);
@@ -699,6 +759,12 @@ impl App {
                 Span::styled(info.description, main),
             ]));
         }
+        lines.push(Line::raw(""));
+        lines.push(Line::styled("Mouse", heading));
+        lines.push(Line::styled(
+            "  While the mouse is on, hold Shift to select text.",
+            main,
+        ));
         lines.push(Line::raw(""));
         lines.push(Line::styled("Charts", heading));
         for &chart in Chart::ALL {
@@ -734,7 +800,8 @@ impl App {
                 lines.push(Line::styled(format!("  {w}"), Style::new().fg(t.grow)));
             }
         }
-        let inner = self.overlay_box(buf, area, 96, lines.len() as u16 + 4, "help");
+        let size = (96, lines.len() as u16 + 4);
+        let inner = self.overlay_box(buf, area, size, "help", Target::Help, hits);
         if inner.height < 2 {
             return;
         }

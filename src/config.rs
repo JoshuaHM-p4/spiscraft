@@ -88,6 +88,8 @@ pub struct Config {
     pub animations: bool,
     /// Measure AI agent storage in each scan.
     pub agents: bool,
+    /// Capture the mouse for clicks and the wheel.
+    pub mouse: bool,
     pub scale: Scale,
     pub baseline: Baseline,
     pub chart: Chart,
@@ -113,6 +115,7 @@ impl Default for Config {
             tree: false,
             animations: true,
             agents: true,
+            mouse: true,
             scale: Scale::Each,
             baseline: Baseline::Day,
             chart: Chart::Bars,
@@ -159,7 +162,7 @@ fn expected(key: &str) -> Option<String> {
     Some(match key {
         "root" => "a path".to_owned(),
         "theme" => "a theme name".to_owned(),
-        "theme_background" | "tree" | "animations" | "agents" | "bar_names" => {
+        "theme_background" | "tree" | "animations" | "agents" | "mouse" | "bar_names" => {
             "true or false".to_owned()
         }
         "scale" => format!("one of {}", choices(Scale::ALL, Scale::key)),
@@ -249,6 +252,7 @@ impl Config {
                 "tree" => set(value.as_bool(), &mut c.tree),
                 "animations" => set(value.as_bool(), &mut c.animations),
                 "agents" => set(value.as_bool(), &mut c.agents),
+                "mouse" => set(value.as_bool(), &mut c.mouse),
                 "scale" => set(value.as_str().and_then(Scale::from_key), &mut c.scale),
                 "baseline" => set(value.as_str().and_then(Baseline::from_key), &mut c.baseline),
                 "chart" => set(value.as_str().and_then(Chart::from_key), &mut c.chart),
@@ -308,6 +312,7 @@ impl Config {
         t.insert("tree".into(), self.tree.into());
         t.insert("animations".into(), self.animations.into());
         t.insert("agents".into(), self.agents.into());
+        t.insert("mouse".into(), self.mouse.into());
         t.insert("scale".into(), self.scale.key().into());
         t.insert("baseline".into(), self.baseline.key().into());
         t.insert("chart".into(), self.chart.key().into());

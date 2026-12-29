@@ -8,6 +8,7 @@ pub mod plot;
 mod table;
 mod wordmark;
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -17,7 +18,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseEventKind,
+};
+use ratatui::crossterm::execute;
 
 pub use app::{App, Effect, ScanState, Setup};
 
@@ -75,12 +79,45 @@ pub fn run(start: Start) -> Result<()> {
             return Err(err.into());
         }
     };
-    let result = event_loop(&mut terminal, &mut app, &start.history_path, &start.home);
+    release_mouse_on_panic();
+    let mut mouse = false;
+    let result = event_loop(
+        &mut terminal,
+        &mut app,
+        &mut mouse,
+        &start.history_path,
+        &start.home,
+    );
+    if mouse {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+    }
     ratatui::restore();
     match result? {
         Some(save_error) => bail!("{save_error}"),
         None => Ok(()),
     }
+}
+
+/// Releases the mouse before the panic hook that `ratatui::try_init` installed restores the
+/// terminal. Releasing a mouse that was never captured does nothing.
+fn release_mouse_on_panic() {
+    let restore = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+        restore(info);
+    }));
+}
+
+/// Captures or releases the mouse when the app's wish changed. `captured` is whether the
+/// mouse is captured now.
+fn follow_mouse(app: &App, captured: &mut bool) -> io::Result<()> {
+    match (app.captures_mouse(), *captured) {
+        (true, false) => execute!(io::stdout(), EnableMouseCapture)?,
+        (false, true) => execute!(io::stdout(), DisableMouseCapture)?,
+        _ => return Ok(()),
+    }
+    *captured = !*captured;
+    Ok(())
 }
 
 /// The local time's offset from UTC in seconds, now.
@@ -132,10 +169,12 @@ impl Scanner {
     }
 }
 
-/// Returns a config save error to print once the terminal is restored.
+/// Returns a config save error to print once the terminal is restored. `mouse` is whether
+/// the mouse is captured.
 fn event_loop(
     terminal: &mut DefaultTerminal,
     app: &mut App,
+    mouse: &mut bool,
     history_path: &Path,
     home: &Path,
 ) -> Result<Option<String>> {
@@ -143,6 +182,7 @@ fn event_loop(
     let mut dirty = true;
     let mut drawn_at = Instant::now();
     loop {
+        follow_mouse(app, mouse)?;
         let now = Instant::now();
         app.tick(now, unix_now());
         let animating = app.next_frame(now);
@@ -157,29 +197,37 @@ fn event_loop(
             (None, None) => IDLE_REDRAW,
         };
         if event::poll(wait)? {
-            match event::read()? {
+            let effect = match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     dirty = true;
-                    let rescan = match app.handle_key(key) {
-                        Some(Effect::Quit { save_error }) => return Ok(save_error),
-                        Some(Effect::Rescan) => true,
-                        Some(Effect::Open(root)) => {
-                            let snapshots = history::load(history_path)
-                                .map(|history| of_root(&history, &root))
-                                .unwrap_or_default();
-                            app.open(root, snapshots);
-                            true
-                        }
-                        None => false,
-                    };
-                    match &mut scanner {
-                        Some(running) => running.again |= rescan,
-                        None if rescan => scanner = Some(Scanner::start(app, history_path, home)),
-                        None => {}
-                    }
+                    app.handle_key(key)
                 }
-                Event::Resize(..) => dirty = true,
-                _ => {}
+                Event::Mouse(event) if !matches!(event.kind, MouseEventKind::Moved) => {
+                    dirty = true;
+                    app.handle_mouse(event)
+                }
+                Event::Resize(..) => {
+                    dirty = true;
+                    None
+                }
+                _ => None,
+            };
+            let rescan = match effect {
+                Some(Effect::Quit { save_error }) => return Ok(save_error),
+                Some(Effect::Rescan) => true,
+                Some(Effect::Open(root)) => {
+                    let snapshots = history::load(history_path)
+                        .map(|history| of_root(&history, &root))
+                        .unwrap_or_default();
+                    app.open(root, snapshots);
+                    true
+                }
+                None => false,
+            };
+            match &mut scanner {
+                Some(running) => running.again |= rescan,
+                None if rescan => scanner = Some(Scanner::start(app, history_path, home)),
+                None => {}
             }
         }
         let Some(running) = &scanner else { continue };

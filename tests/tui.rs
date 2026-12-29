@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::style::Color;
 use spiscraft::config::{Chart, Config, GraphSymbol};
 use spiscraft::model::{Item, Kind, MIB, Project, SNAPSHOT_VERSION, Snapshot};
@@ -1017,4 +1019,400 @@ fn the_age_chart_buckets_the_bytes_and_selects_the_cursors_bucket() {
     assert!(chart_selected(&mut h).starts_with("under a week"));
     h.press(&["j"]);
     assert!(chart_selected(&mut h).starts_with("3 to 12 months"));
+}
+
+/// The left column at 160 columns: the disk, chart and agents panels.
+const LEFT: std::ops::Range<u16> = 0..72;
+/// The right column at 160 columns: the list.
+const RIGHT: std::ops::Range<u16> = 72..160;
+
+/// The cell where `text` first starts on row `y` within `columns`.
+fn start_in_row(buf: &Buffer, y: u16, text: &str, columns: &std::ops::Range<u16>) -> Option<u16> {
+    let mut line = String::new();
+    let mut starts = Vec::new();
+    for x in columns.clone() {
+        starts.push((line.len(), x));
+        line.push_str(buf[(x, y)].symbol());
+    }
+    let at = line.find(text)?;
+    starts
+        .iter()
+        .find(|&&(byte, _)| byte == at)
+        .map(|&(_, x)| x)
+}
+
+/// The cell where `text` first starts, top to bottom, within `columns` of a 160x45 screen.
+fn spot(buf: &Buffer, text: &str, columns: std::ops::Range<u16>) -> (u16, u16) {
+    (0..buf.area.height)
+        .find_map(|y| start_in_row(buf, y, text, &columns).map(|x| (x, y)))
+        .unwrap_or_else(|| panic!("no {text:?} in\n{}", lines(buf).join("\n")))
+}
+
+fn mouse(kind: MouseEventKind, (column, row): (u16, u16)) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+const LEFT_CLICK: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
+
+impl Harness {
+    /// Draws a 160x45 screen and clicks the first cell of `text` within `columns`.
+    fn click(&mut self, text: &str, columns: std::ops::Range<u16>) -> Option<Effect> {
+        let at = spot(&self.buffer(160, 45), text, columns);
+        self.app.handle_mouse(mouse(LEFT_CLICK, at))
+    }
+
+    /// Draws a 160x45 screen and sends `kind` at `at`.
+    fn mouse_at(&mut self, kind: MouseEventKind, at: (u16, u16)) -> Option<Effect> {
+        self.buffer(160, 45);
+        self.app.handle_mouse(mouse(kind, at))
+    }
+
+    /// The list row in the selection colour.
+    fn list_selected(&mut self) -> String {
+        let buf = self.buffer(160, 45);
+        let selected_bg = default_theme().selected_bg;
+        (0..45)
+            .map(|y| {
+                RIGHT
+                    .filter(|&x| buf[(x, y)].bg == selected_bg)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    }
+}
+
+#[test]
+fn a_click_on_a_list_row_selects_it_and_a_second_click_goes_in() {
+    let mut h = harness(three_projects(), Config::default());
+    h.click("beta", RIGHT);
+    assert!(
+        h.list_selected().starts_with("beta"),
+        "{}",
+        h.list_selected()
+    );
+    h.click("beta", RIGHT);
+    assert!(
+        h.list_selected().starts_with("target"),
+        "{}",
+        h.list_selected()
+    );
+    assert_eq!(chart_title(&mut h), "chart · bars · beta");
+}
+
+#[test]
+fn a_click_on_a_fold_marker_expands_and_collapses_its_row() {
+    let mut h = harness(three_projects(), Config::default());
+    h.press(&["e"]);
+    h.click("[+]beta", RIGHT);
+    let text = h.screen(160, 45).join("\n");
+    assert!(
+        text.contains("[-]beta") && text.contains("└─target"),
+        "{text}"
+    );
+    assert!(
+        h.list_selected().starts_with("[-]beta"),
+        "{}",
+        h.list_selected()
+    );
+    h.click("[-]beta", RIGHT);
+    let text = h.screen(160, 45).join("\n");
+    assert!(
+        text.contains("[+]beta") && !text.contains("└─target"),
+        "{text}"
+    );
+}
+
+fn spread() -> Vec<Snapshot> {
+    vec![snapshot(
+        NOW - HOUR,
+        vec![
+            project("zed", &[("", Kind::Other, 300)]),
+            project("alpha", &[("", Kind::Other, 100)]),
+            project("mid", &[("", Kind::Other, 200)]),
+        ],
+    )]
+}
+
+#[test]
+fn a_click_on_a_column_header_sorts_by_it_and_again_reverses() {
+    let mut h = harness(spread(), Config::default());
+    let names = ["zed", "alpha", "mid"];
+    assert_eq!(order(&mut h, &names), ["zed", "mid", "alpha"]);
+    h.click("Name", RIGHT);
+    assert_eq!(order(&mut h, &names), ["alpha", "mid", "zed"]);
+    h.click("Name", RIGHT);
+    assert_eq!(order(&mut h, &names), ["zed", "mid", "alpha"]);
+    assert!(h.screen(160, 45)[0].contains("sort name ↑"));
+    h.click("Size", RIGHT);
+    assert_eq!(order(&mut h, &names), ["zed", "mid", "alpha"]);
+    assert!(h.screen(160, 45)[0].contains("sort size┌"));
+    h.click("Size", RIGHT);
+    assert_eq!(order(&mut h, &names), ["alpha", "mid", "zed"]);
+}
+
+fn with_agents() -> Vec<Snapshot> {
+    let mut snapshots = three_projects();
+    snapshots[0].agents = Some(vec![
+        project(
+            "Claude Code",
+            &[("~/.claude/projects", Kind::Sessions, 700)],
+        ),
+        project("Cursor", &[("~/.cursor/extensions", Kind::Plugins, 90)]),
+    ]);
+    snapshots
+}
+
+#[test]
+fn a_click_on_projects_or_agents_in_the_list_title_shows_that_source() {
+    let mut h = harness(with_agents(), Config::default());
+    h.click("agents┌", RIGHT);
+    assert!(
+        h.list_selected().starts_with("Claude Code"),
+        "{}",
+        h.list_selected()
+    );
+    h.click("projects agents", RIGHT);
+    assert!(
+        h.list_selected().starts_with("alpha"),
+        "{}",
+        h.list_selected()
+    );
+}
+
+#[test]
+fn a_click_on_a_border_label_does_what_its_key_does() {
+    let mut h = harness(three_projects(), Config::default());
+    h.click("tree┌", RIGHT);
+    assert!(
+        h.list_selected().starts_with("[+]alpha"),
+        "{}",
+        h.list_selected()
+    );
+    h.click("sort size", RIGHT);
+    assert!(h.screen(160, 45)[0].contains("sort change"));
+    h.click("since 1 day", RIGHT);
+    assert!(h.screen(160, 45)[0].contains("since 7 days"));
+    h.click("scale each", LEFT);
+    assert!(h.screen(160, 45).join("\n").contains("scale shared"));
+    h.click("bars", LEFT);
+    assert_eq!(chart_title(&mut h), "chart · growth · all projects");
+}
+
+#[test]
+fn a_click_on_a_panel_title_does_not_hide_the_panel() {
+    let mut h = harness(three_projects(), Config::default());
+    h.click("disk", LEFT);
+    h.click("chart", LEFT);
+    assert_eq!(panels(&mut h, 160, 45), PANELS);
+}
+
+#[test]
+fn a_click_on_a_chart_row_or_tile_selects_that_entry_in_the_list() {
+    let mut h = harness(three_projects(), Config::default());
+    let (_, title) = spot(&h.buffer(160, 45), "┐chart", LEFT);
+    let (x, y) = spot(&h.buffer(160, 45), "gamma", LEFT);
+    assert!(y > title);
+    h.app.handle_mouse(mouse(LEFT_CLICK, (x, y)));
+    assert!(
+        h.list_selected().starts_with("gamma"),
+        "{}",
+        h.list_selected()
+    );
+
+    let mut h = changed();
+    h.click("fresh", LEFT);
+    assert!(
+        h.list_selected().starts_with("fresh"),
+        "{}",
+        h.list_selected()
+    );
+
+    let mut h = harness(three_projects(), showing(Chart::Treemap));
+    h.click("beta", LEFT);
+    assert!(
+        h.list_selected().starts_with("beta"),
+        "{}",
+        h.list_selected()
+    );
+}
+
+#[test]
+fn a_click_on_an_agent_shows_the_agents_with_it_selected() {
+    let mut h = harness(with_agents(), Config::default());
+    h.press(&["l"]);
+    h.click("Cursor", LEFT);
+    assert!(
+        h.list_selected().starts_with("Cursor"),
+        "{}",
+        h.list_selected()
+    );
+}
+
+#[test]
+fn a_click_on_a_footer_hint_runs_its_action_and_a_hidden_panel_can_be_clicked_back() {
+    let mut h = harness(three_projects(), Config::default());
+    h.click("v chart", 0..160);
+    assert_eq!(chart_title(&mut h), "chart · growth · all projects");
+    h.press(&["d"]);
+    assert!(!panels(&mut h, 160, 45).contains(&"┐disk┌"));
+    h.click("d show disk", 0..160);
+    assert!(panels(&mut h, 160, 45).contains(&"┐disk┌"));
+    assert!(!h.screen(160, 45)[44].contains("show disk"));
+    h.click("j", 0..1);
+    assert!(
+        h.list_selected().starts_with("beta"),
+        "{}",
+        h.list_selected()
+    );
+}
+
+#[test]
+fn the_wheel_moves_the_list_three_rows_and_stops_at_the_ends() {
+    let many: Vec<Project> = (0..10)
+        .map(|i| project(&format!("p{i}"), &[("", Kind::Other, 100 - i)]))
+        .collect();
+    let mut h = harness(vec![snapshot(NOW - HOUR, many)], Config::default());
+    let down = MouseEventKind::ScrollDown;
+    let up = MouseEventKind::ScrollUp;
+    h.mouse_at(down, (100, 10));
+    assert!(h.list_selected().starts_with("p3"), "{}", h.list_selected());
+    h.mouse_at(down, (10, 20));
+    assert!(h.list_selected().starts_with("p6"), "{}", h.list_selected());
+    h.mouse_at(down, (100, 10));
+    h.mouse_at(down, (100, 10));
+    assert!(h.list_selected().starts_with("p9"), "{}", h.list_selected());
+    h.mouse_at(up, (100, 10));
+    assert!(h.list_selected().starts_with("p6"), "{}", h.list_selected());
+    for _ in 0..3 {
+        h.mouse_at(up, (100, 10));
+    }
+    assert!(h.list_selected().starts_with("p0"), "{}", h.list_selected());
+}
+
+#[test]
+fn right_clicks_and_drags_do_nothing() {
+    let mut h = harness(three_projects(), Config::default());
+    let at = spot(&h.buffer(160, 45), "beta", RIGHT);
+    h.mouse_at(MouseEventKind::Down(MouseButton::Right), at);
+    h.mouse_at(MouseEventKind::Drag(MouseButton::Left), at);
+    h.mouse_at(MouseEventKind::Up(MouseButton::Left), at);
+    assert!(
+        h.list_selected().starts_with("alpha"),
+        "{}",
+        h.list_selected()
+    );
+}
+
+/// The menu's row in the selection colour.
+fn menu_selected(h: &mut Harness) -> String {
+    let buf = h.buffer(160, 45);
+    let selected_bg = default_theme().selected_bg;
+    let (_, top) = spot(&buf, "┐menu┌", 0..160);
+    (top + 1..45)
+        .map(|y| {
+            (0..160)
+                .filter(|&x| buf[(x, y)].bg == selected_bg)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .find(|line| line.len() > 30)
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn in_the_menu_a_click_selects_a_row_and_a_second_click_changes_it() {
+    let mut h = harness(three_projects(), Config::default());
+    h.press(&["esc"]);
+    h.click("animations", 0..160);
+    assert!(
+        menu_selected(&mut h).starts_with("animations"),
+        "{}",
+        menu_selected(&mut h)
+    );
+    assert!(menu_selected(&mut h).ends_with("on"));
+    h.click("animations", 0..160);
+    assert!(
+        menu_selected(&mut h).ends_with("off"),
+        "{}",
+        menu_selected(&mut h)
+    );
+    let animations = spot(&h.buffer(160, 45), "animations", 0..160);
+    h.mouse_at(MouseEventKind::ScrollDown, animations);
+    assert!(
+        menu_selected(&mut h).starts_with("mouse"),
+        "{}",
+        menu_selected(&mut h)
+    );
+    h.click(" keys ", 0..160);
+    assert!(h.screen(160, 45).join("\n").contains("go to the first row"));
+    h.mouse_at(LEFT_CLICK, (0, 0));
+    assert!(!menu_open(&mut h));
+    assert!(!Config::load(&h.config_path).0.animations);
+}
+
+#[test]
+fn during_a_key_capture_clicks_inside_the_menu_do_nothing_and_outside_cancel_it() {
+    let mut h = harness(three_projects(), Config::default());
+    h.press(&["esc", "tab"]);
+    h.click("move up", 0..160);
+    assert!(
+        menu_selected(&mut h).contains("move up"),
+        "{}",
+        menu_selected(&mut h)
+    );
+    h.click("move up", 0..160);
+    assert!(h.screen(160, 45).join("\n").contains("press a key…"));
+    h.click("move down", 0..160);
+    h.click(" options ", 0..160);
+    let text = h.screen(160, 45).join("\n");
+    assert!(
+        text.contains("press a key…") && text.contains("move down"),
+        "{text}"
+    );
+    h.mouse_at(LEFT_CLICK, (0, 0));
+    let text = h.screen(160, 45).join("\n");
+    assert!(
+        menu_open(&mut h) && !text.contains("press a key…"),
+        "{text}"
+    );
+}
+
+#[test]
+fn any_click_closes_help_and_help_says_how_to_select_text() {
+    let mut h = harness(three_projects(), Config::default());
+    h.press(&["?"]);
+    let text = h.screen(160, 45).join("\n");
+    assert!(
+        text.contains("While the mouse is on, hold Shift to select text."),
+        "{text}"
+    );
+    h.click("help", 0..160);
+    assert!(!h.screen(160, 45).join("\n").contains("┐help┌"));
+}
+
+#[test]
+fn the_run_loop_captures_the_mouse_unless_the_config_turns_it_off() {
+    let h = harness(three_projects(), Config::default());
+    assert!(h.app.captures_mouse());
+    let off = Config {
+        mouse: false,
+        ..Config::default()
+    };
+    let mut h = harness(three_projects(), off);
+    assert!(!h.app.captures_mouse());
+    h.press(&["esc"]);
+    h.click("mouse", 0..160);
+    h.click("mouse", 0..160);
+    assert!(h.app.captures_mouse());
 }

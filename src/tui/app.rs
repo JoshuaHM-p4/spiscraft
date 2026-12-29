@@ -18,6 +18,7 @@ use crate::theme::Theme;
 
 mod draw;
 mod menu;
+mod mouse;
 
 const DAY: i64 = 86_400;
 /// How long the change animation plays.
@@ -114,8 +115,10 @@ pub struct App {
     animation: Animation,
     /// The time of the last tick.
     clock: Option<Instant>,
-    /// Selection and scroll of the bars chart.
+    /// Selection and scroll of the chart's rows.
     bars: BarsState,
+    /// The clickable regions of the last frame.
+    hits: mouse::Hits,
     /// A problem to show in the footer until the next key.
     status: Option<String>,
     now: i64,
@@ -163,6 +166,7 @@ impl App {
             animation: Animation::Settled,
             clock: None,
             bars: BarsState::default(),
+            hits: mouse::Hits::default(),
             status: None,
             now: setup.now,
             utc_offset: setup.utc_offset,

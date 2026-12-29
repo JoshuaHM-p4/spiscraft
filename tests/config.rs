@@ -25,6 +25,7 @@ fn a_missing_file_gives_the_defaults_and_is_not_created() {
     assert!(!config.tree);
     assert!(config.animations);
     assert!(config.agents);
+    assert!(config.mouse);
     assert_eq!(config.scale, Scale::Each);
     assert_eq!(config.baseline, Baseline::Day);
     assert_eq!(config.chart, Chart::Bars);
@@ -96,6 +97,7 @@ fn save_then_load_round_trips_and_creates_the_directory() {
         tree: true,
         animations: false,
         agents: false,
+        mouse: false,
         scale: Scale::Shared,
         baseline: Baseline::Oldest,
         chart: Chart::Timeline,

@@ -5,7 +5,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::list::{Fold, Label, Row};
+use super::list::{Fold, Label, Row, Sort};
 use crate::charts::{ChartStyle, Segment, bar_frame, draw_bar, fade};
 use crate::format;
 use crate::model::{Kind, MIB};
@@ -270,8 +270,26 @@ fn columns(rows: &[Cells], available: u16) -> Columns {
     }
 }
 
+/// A part of the table a click can land on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Region {
+    /// The header of the column that sorts this way.
+    Header(Sort),
+    /// The row at this index.
+    Row(usize),
+    /// The `[+]` or `[-]` of the row at this index.
+    Fold(usize),
+}
+
+/// What [`draw`] drew.
+pub struct Drawn {
+    /// How many rows fit.
+    pub page: usize,
+    /// Where each region was drawn, a row before its fold marker.
+    pub regions: Vec<(Rect, Region)>,
+}
+
 /// Draws the header and the rows from `offset`, which moves to keep `selected` in view.
-/// Returns how many rows fit.
 pub fn draw(
     buf: &mut Buffer,
     area: Rect,
@@ -279,10 +297,11 @@ pub fn draw(
     selected: usize,
     offset: &mut usize,
     look: &Look,
-) -> usize {
+) -> Drawn {
     let area = area.intersection(buf.area);
+    let mut regions = Vec::new();
     if area.is_empty() {
-        return 0;
+        return Drawn { page: 0, regions };
     }
     let t = look.theme;
     let built: Vec<Cells> = rows.iter().map(|r| cells(r, look)).collect();
@@ -301,8 +320,11 @@ pub fn draw(
         buf.set_span(x + w - sw, y, span, sw);
     };
     buf.set_span(x, area.y, &Span::styled("Name", header), cols.name);
+    let column = |x: u16, w: u16| Rect::new(x, area.y, w, 1);
+    regions.push((column(x, cols.name), Region::Header(Sort::Name)));
     x += cols.name + GAP;
     let size_x = x;
+    regions.push((column(size_x, cols.size), Region::Header(Sort::Size)));
     put_right(
         buf,
         size_x,
@@ -314,12 +336,14 @@ pub fn draw(
     let change_x = cols.change.map(|w| {
         let at = x + GAP;
         put_right(buf, at, w, area.y, &Span::styled("Change", header));
+        regions.push((column(at, w), Region::Header(Sort::Change)));
         x = at + w;
         at
     });
     let modified_x = cols.modified.map(|w| {
         let at = x + GAP;
         buf.set_span(at, area.y, &Span::styled("Modified", header), w);
+        regions.push((column(at, w), Region::Header(Sort::Modified)));
         x = at + w;
         at
     });
@@ -337,6 +361,11 @@ pub fn draw(
         .take(height)
     {
         let y = area.y + 1 + (i - *offset) as u16;
+        regions.push((Rect::new(area.x, y, area.width, 1), Region::Row(i)));
+        if look.tree && row.fold != Fold::Leaf {
+            let guide = width(&[Span::raw(row.guide.as_str())]);
+            regions.push((Rect::new(area.x + guide, y, 3, 1), Region::Fold(i)));
+        }
         let chosen = i == selected;
         let patch = |span: Span<'static>| {
             if chosen {
@@ -388,5 +417,8 @@ pub fn draw(
             draw_bar(buf, &frame, Rect::new(at, y, w, 1), &look.chart, false);
         }
     }
-    height
+    Drawn {
+        page: height,
+        regions,
+    }
 }

@@ -7,6 +7,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget, Wrap};
 
+use super::mouse::{Hits, Target};
 use super::{App, Overlay, ScanState};
 use crate::charts::{
     ChartStyle, DivergingBars, Graph, KindsChart, Legend, LegendForm, Meter, Scale, StackedArea,
@@ -63,15 +64,28 @@ fn width(spans: &[Span]) -> u16 {
     u16::try_from(w).unwrap_or(u16::MAX)
 }
 
+/// A title in a panel's border: spans, each with what a click on it does.
+pub(super) type Group = Vec<(Span<'static>, Option<Target>)>;
+
+/// `spans` that all do `target` under a click.
+pub(super) fn group(spans: Vec<Span<'static>>, target: Option<Target>) -> Group {
+    spans.into_iter().map(|s| (s, target.clone())).collect()
+}
+
+fn group_width(group: &Group) -> u16 {
+    let w: usize = group.iter().map(|(s, _)| s.width()).sum();
+    u16::try_from(w).unwrap_or(u16::MAX)
+}
+
 /// The rounded box of a panel with its titles in the borders, btop style. Each title group
 /// sits between `┐` and `┌` on the top border and between `┘` and `└` on the bottom one.
 /// Groups that do not fit are left out, the right ones first. Returns the inside.
 pub(super) struct PanelBox {
     color: Color,
-    pub(super) top_left: Vec<Vec<Span<'static>>>,
-    pub(super) top_right: Vec<Vec<Span<'static>>>,
-    pub(super) bottom_left: Vec<Vec<Span<'static>>>,
-    pub(super) bottom_right: Vec<Vec<Span<'static>>>,
+    pub(super) top_left: Vec<Group>,
+    pub(super) top_right: Vec<Group>,
+    pub(super) bottom_left: Vec<Group>,
+    pub(super) bottom_right: Vec<Group>,
 }
 
 impl PanelBox {
@@ -85,7 +99,8 @@ impl PanelBox {
         }
     }
 
-    pub(super) fn draw(self, buf: &mut Buffer, area: Rect) -> Rect {
+    /// Draws the box and puts the titles' targets in `hits`.
+    pub(super) fn draw(self, buf: &mut Buffer, area: Rect, hits: &mut Hits) -> Rect {
         let area = area.intersection(buf.area);
         if area.width < 2 || area.height < 2 {
             return Rect::new(area.x, area.y, 0, 0);
@@ -114,19 +129,19 @@ impl PanelBox {
             let mut x = left + 2;
             let mut end = right - 1;
             for group in groups_left {
-                let w = width(&group) + 2;
+                let w = group_width(&group) + 2;
                 if x + w > end {
                     break;
                 }
-                x = put_group(buf, x, y, group, open, close, line) + 1;
+                x = put_group(buf, x, y, group, (open, close), line, hits) + 1;
             }
             for group in groups_right {
-                let w = width(&group) + 2;
+                let w = group_width(&group) + 2;
                 if end < x + w + 1 {
                     break;
                 }
                 end -= w;
-                put_group(buf, end, y, group, open, close, line);
+                put_group(buf, end, y, group, (open, close), line, hits);
                 end -= 1;
             }
         }
@@ -134,21 +149,26 @@ impl PanelBox {
     }
 }
 
+/// Writes `group` from `x` between its brackets and returns the x after them.
 fn put_group(
     buf: &mut Buffer,
     x: u16,
     y: u16,
-    group: Vec<Span<'static>>,
-    open: &'static str,
-    close: &'static str,
+    group: Group,
+    (open, close): (&'static str, &'static str),
     line: Style,
+    hits: &mut Hits,
 ) -> u16 {
-    let mut spans = vec![Span::styled(open, line)];
-    spans.extend(group);
-    spans.push(Span::styled(close, line));
-    let w = width(&spans);
-    buf.set_line(x, y, &Line::from(spans), w);
-    x + w
+    let mut at = put(buf, x, y, vec![Span::styled(open, line)], 1);
+    for (span, target) in group {
+        let w = width(std::slice::from_ref(&span));
+        let end = put(buf, at, y, vec![span], w);
+        if let Some(target) = target {
+            hits.push(Rect::new(at, y, end - at, 1), target);
+        }
+        at = end;
+    }
+    put(buf, at, y, vec![Span::styled(close, line)], 1)
 }
 
 /// Writes `spans` from `x` and returns the x after them.
@@ -165,44 +185,51 @@ impl App {
         }
         let areas = self.layout(area);
         let buf = frame.buffer_mut();
+        let mut hits = Hits::default();
         if areas.footer.is_none() {
             let text = "spiscraft needs a bigger window";
             Paragraph::new(text)
                 .style(Style::new().fg(self.theme.main_fg))
                 .wrap(Wrap { trim: true })
                 .render(area, buf);
+            self.hits = hits;
             return;
         }
+        let panels = [areas.disk, areas.chart, areas.agents, areas.projects];
+        for rect in panels.into_iter().flatten() {
+            hits.push(rect, Target::Scroll);
+        }
         if let Some(rect) = areas.disk {
-            self.draw_disk(buf, rect);
+            self.draw_disk(buf, rect, &mut hits);
         }
         if let Some(rect) = areas.chart {
-            self.draw_chart(buf, rect);
+            self.draw_chart(buf, rect, &mut hits);
         }
         if let Some(rect) = areas.agents {
-            self.draw_agents(buf, rect);
+            self.draw_agents(buf, rect, &mut hits);
         }
         if let Some(rect) = areas.projects {
-            self.draw_projects(buf, rect);
+            self.draw_projects(buf, rect, &mut hits);
         }
         if let Some(rect) = areas.hint {
             self.draw_hint(buf, rect);
         }
         if let Some(rect) = areas.footer {
-            self.draw_footer(buf, rect);
+            self.draw_footer(buf, rect, &mut hits);
         }
         match &mut self.overlay {
             Overlay::None => {}
             Overlay::Menu(menu) => {
                 let menu = menu.clone();
-                self.draw_menu(buf, area, &menu);
+                self.draw_menu(buf, area, &menu, &mut hits);
             }
             Overlay::Help(help) => {
                 let mut help = *help;
-                self.draw_help(buf, area, &mut help);
+                self.draw_help(buf, area, &mut help, &mut hits);
                 self.overlay = Overlay::Help(help);
             }
         }
+        self.hits = hits;
     }
 
     /// Splits the screen. Too small for anything gives no footer and no panels.
@@ -358,14 +385,15 @@ impl App {
         Span::styled(text.into(), style)
     }
 
-    fn draw_disk(&self, buf: &mut Buffer, area: Rect) {
+    fn draw_disk(&self, buf: &mut Buffer, area: Rect, hits: &mut Hits) {
         let t = &self.theme;
         let mut panel = PanelBox::new(t.disk_box);
-        panel.top_left.push(self.hot("disk", Action::Disk, true));
         panel
-            .top_right
-            .push(vec![self.plain(self.root.display().to_string(), false)]);
-        let inner = panel.draw(buf, area);
+            .top_left
+            .push(group(self.hot("disk", Action::Disk, true), None));
+        let root = self.plain(self.root.display().to_string(), false);
+        panel.top_right.push(group(vec![root], None));
+        let inner = panel.draw(buf, area, hits);
         let Some(current) = self.current() else {
             return;
         };
@@ -496,7 +524,7 @@ impl App {
         }
     }
 
-    fn draw_chart(&mut self, buf: &mut Buffer, area: Rect) {
+    fn draw_chart(&mut self, buf: &mut Buffer, area: Rect, hits: &mut Hits) {
         let rows = self.rows();
         let cursor = self.cursor(&rows);
         let entry = self.scope_entry(&rows, cursor);
@@ -514,17 +542,25 @@ impl App {
             _ => None,
         };
         let mut panel = PanelBox::new(self.theme.chart_box);
-        let mut title = self.hot("chart", Action::Chart, true);
-        title.push(self.plain(format!(" · {} · {what}", chart.key()), true));
+        let mut title = group(self.hot("chart", Action::Chart, true), None);
+        title.push((self.plain(" · ", true), None));
+        let next = Some(Target::Act(Action::NextChart));
+        title.push((self.plain(chart.key(), true), next));
+        title.push((self.plain(format!(" · {what}"), true), None));
         panel.top_left.push(title);
         if chart == Chart::Bars && scope == Scope::All {
             let scale = format!("scale {}", self.config.scale.key());
-            panel.top_right.push(self.hot(&scale, Action::Scale, true));
+            let target = Some(Target::Act(Action::Scale));
+            panel
+                .top_right
+                .push(group(self.hot(&scale, Action::Scale, true), target));
         }
         if let Some(growth) = growth.as_ref().filter(|g| !g.bars.is_empty()) {
-            panel.top_right.push(self.growth_totals(growth));
+            panel
+                .top_right
+                .push(group(self.growth_totals(growth), None));
         }
-        let inner = panel.draw(buf, area);
+        let inner = panel.draw(buf, area, hits);
         let Some(current) = self.current() else {
             return;
         };
@@ -586,15 +622,28 @@ impl App {
         let selected_name = top_entry(&rows, cursor);
         let offset = self.utc_offset;
         let progress = self.progress();
+        // A click on a bar or a tile selects its list row: an entry, or an item in an entry.
+        let mut select = |area: Rect, key: &str| {
+            let id = match scope {
+                Scope::All => RowId::Entry(key.to_owned()),
+                Scope::Entry(name) => RowId::Item {
+                    entry: name.to_owned(),
+                    path: key.to_owned(),
+                },
+            };
+            hits.push(area, Target::Select(source, id));
+        };
         match (chart, scope) {
             (Chart::Bars, _) => {
-                let (bars, selected) = match scope {
+                let (bars, keys, selected) = match scope {
                     Scope::All => (
                         plot::entry_bars(current, base, source, &names, theme, offset),
+                        &names,
                         selected_name.and_then(|n| names.iter().position(|&m| m == n)),
                     ),
                     Scope::Entry(name) => (
                         plot::item_bars(current, base, source, name, &paths, theme, offset),
+                        &paths,
                         selected_path.and_then(|p| paths.iter().position(|&q| q == p)),
                     ),
                 };
@@ -613,6 +662,9 @@ impl App {
                 let mut state = self.bars;
                 state.selected = selected;
                 ratatui::widgets::StatefulWidget::render(widget, body, buf, &mut state);
+                for (i, area) in widget.areas(body, &state) {
+                    select(area, keys[i]);
+                }
                 self.bars = state;
             }
             (Chart::Growth, _) => {
@@ -646,6 +698,9 @@ impl App {
                     style,
                 };
                 ratatui::widgets::StatefulWidget::render(widget, body, buf, &mut state);
+                for (i, area) in widget.areas(body, &state) {
+                    select(area, &growth.keys[i]);
+                }
                 self.bars = state;
             }
             (Chart::Age, _) => {
@@ -718,21 +773,21 @@ impl App {
                 }
                 .render(body, buf);
             }
-            (Chart::Treemap, Scope::All) => {
-                let nodes = plot::entry_tiles(current, source, &names, selected_name, theme);
-                Treemap {
+            (Chart::Treemap, _) => {
+                let (keys, nodes) = match scope {
+                    Scope::All => plot::entry_tiles(current, source, &names, selected_name, theme),
+                    Scope::Entry(name) => {
+                        plot::item_tiles(current, source, name, &paths, selected_path, theme)
+                    }
+                };
+                let treemap = Treemap {
                     nodes: &nodes,
                     style,
+                };
+                treemap.render(body, buf);
+                for (key, tile) in keys.into_iter().zip(treemap.tiles(body)) {
+                    select(tile, key);
                 }
-                .render(body, buf);
-            }
-            (Chart::Treemap, Scope::Entry(name)) => {
-                let nodes = plot::item_tiles(current, source, name, &paths, selected_path, theme);
-                Treemap {
-                    nodes: &nodes,
-                    style,
-                }
-                .render(body, buf);
             }
         }
     }
@@ -765,18 +820,19 @@ impl App {
             .render(area, buf);
     }
 
-    fn draw_agents(&self, buf: &mut Buffer, area: Rect) {
+    fn draw_agents(&self, buf: &mut Buffer, area: Rect, hits: &mut Hits) {
         let t = &self.theme;
         let mut panel = PanelBox::new(t.agents_box);
         panel
             .top_left
-            .push(self.hot("agents", Action::Agents, true));
+            .push(group(self.hot("agents", Action::Agents, true), None));
         let agents = self.current().and_then(|s| s.agents.as_deref());
         if let Some(agents) = agents {
             let total = agents.iter().map(Project::total).sum();
-            panel.top_right.push(vec![self.plain(size(total), false)]);
+            let total = self.plain(size(total), false);
+            panel.top_right.push(group(vec![total], None));
         }
-        let inner = panel.draw(buf, area);
+        let inner = panel.draw(buf, area, hits);
         if inner.is_empty() {
             return;
         }
@@ -820,6 +876,11 @@ impl App {
         };
         for (i, (agent, value)) in sorted[..shown].iter().zip(&sizes).enumerate() {
             let y = inner.y + i as u16;
+            let id = RowId::Entry(agent.name.clone());
+            hits.push(
+                Rect::new(inner.x, y, inner.width, 1),
+                Target::Select(Source::Agents, id),
+            );
             let lit = under_cursor.as_deref() == Some(agent.name.as_str());
             let name_style = if lit {
                 Style::new()
@@ -857,41 +918,53 @@ impl App {
         }
     }
 
-    fn draw_projects(&mut self, buf: &mut Buffer, area: Rect) {
+    fn draw_projects(&mut self, buf: &mut Buffer, area: Rect, hits: &mut Hits) {
         let rows = self.rows();
         let selected = self.cursor(&rows);
         let t = &self.theme;
         let mut panel = PanelBox::new(t.projects_box);
         let source = self.source;
-        let mut title = self.hot("projects", Action::Projects, source == Source::Projects);
-        title.push(self.plain(" ", false));
-        title.push(self.plain("agents", source == Source::Agents));
+        let projects = self.hot("projects", Action::Projects, source == Source::Projects);
+        let mut title = group(projects, Some(Target::Source(Source::Projects)));
+        title.push((self.plain(" ", false), None));
+        title.push((
+            self.plain("agents", source == Source::Agents),
+            Some(Target::Source(Source::Agents)),
+        ));
         panel.top_left.push(title);
         if let (Some(inside), false) = (&self.view().inside, self.config.tree) {
-            panel.top_left.push(vec![self.plain(inside.clone(), true)]);
+            let inside = self.plain(inside.clone(), true);
+            panel.top_left.push(group(vec![inside], None));
         }
-        panel
-            .top_right
-            .push(self.hot("tree", Action::Tree, self.config.tree));
         let arrow = if self.reverse { " ↑" } else { "" };
-        panel.top_right.push(self.hot(
-            &format!("sort {}{arrow}", self.sort.name()),
-            Action::Sort,
-            true,
-        ));
-        panel.top_right.push(self.hot(
-            &format!("since {}", self.baseline_label()),
-            Action::Baseline,
-            true,
-        ));
-        panel.top_right.reverse();
+        let labels = [
+            ("tree".to_owned(), Action::Tree, self.config.tree),
+            (
+                format!("sort {}{arrow}", self.sort.name()),
+                Action::Sort,
+                true,
+            ),
+            (
+                format!("since {}", self.baseline_label()),
+                Action::Baseline,
+                true,
+            ),
+        ];
+        for (word, action, lit) in labels.into_iter().rev() {
+            let label = self.hot(&word, action, lit);
+            panel
+                .top_right
+                .push(group(label, Some(Target::Act(action))));
+        }
         let position = match rows.len() {
             0 => "0/0".to_owned(),
             n => format!("{}/{n}", selected + 1),
         };
-        panel.bottom_left.push(vec![self.plain(position, true)]);
-        panel.bottom_right.push(vec![self.scan_text()]);
-        let inner = panel.draw(buf, area);
+        panel
+            .bottom_left
+            .push(group(vec![self.plain(position, true)], None));
+        panel.bottom_right.push(group(vec![self.scan_text()], None));
+        let inner = panel.draw(buf, area, hits);
         if let Some(empty) = self.empty_text() {
             Paragraph::new(empty)
                 .style(Style::new().fg(self.theme.inactive_fg))
@@ -908,8 +981,17 @@ impl App {
             progress: self.progress(),
         };
         let mut offset = self.view().offset;
-        self.page = table::draw(buf, inner, &rows, selected, &mut offset, &look);
+        let drawn = table::draw(buf, inner, &rows, selected, &mut offset, &look);
+        self.page = drawn.page;
         self.view_mut().offset = offset;
+        for (area, region) in drawn.regions {
+            let target = match region {
+                table::Region::Header(sort) => Target::Column(sort),
+                table::Region::Row(i) => Target::Row(rows[i].id.clone()),
+                table::Region::Fold(i) => Target::Fold(rows[i].id.clone()),
+            };
+            hits.push(area, target);
+        }
     }
 
     /// What the list says when it has no rows to show.
@@ -1012,7 +1094,9 @@ impl App {
             .render(Rect::new(area.x, y, area.width, area.bottom() - y), buf);
     }
 
-    fn draw_footer(&self, buf: &mut Buffer, area: Rect) {
+    /// Key hints, each running its action under a click, then the status and warnings on the
+    /// right. A hidden panel gets a hint to show it again.
+    fn draw_footer(&self, buf: &mut Buffer, area: Rect, hits: &mut Hits) {
         let t = &self.theme;
         let key = Style::new().fg(t.hi_fg).add_modifier(Modifier::BOLD);
         let word = Style::new().fg(t.inactive_fg);
@@ -1036,40 +1120,67 @@ impl App {
             right_width,
         );
         let room = area.width.saturating_sub(right_width + 2);
+        let end = area.x + room;
         let mut x = area.x;
+        let act = |action| Some(Target::Act(action));
+        let mut hints: Vec<Group> = Vec::new();
         let move_keys = [
             self.bindings.first(Action::Down),
             self.bindings.first(Action::Up),
         ];
-        let mut hints: Vec<(String, &str)> = Vec::new();
         if let [Some(down), Some(up)] = move_keys {
-            hints.push((format!("{down}{up}"), "move"));
+            hints.push(vec![
+                (Span::styled(down, key), act(Action::Down)),
+                (Span::styled(up, key), act(Action::Up)),
+                (Span::styled(" move", word), None),
+            ]);
         }
+        let panels = [
+            (Panel::Disk, Action::Disk),
+            (Panel::Chart, Action::Chart),
+            (Panel::Agents, Action::Agents),
+            (Panel::Projects, Action::Projects),
+        ];
+        let hidden = panels
+            .into_iter()
+            .filter(|&(p, _)| !self.shown(p))
+            .map(|(p, action)| (action, format!("show {}", p.key())));
         let other = self.source.other().name();
-        for (action, name) in [
-            (Action::In, "in"),
-            (Action::Out, "out"),
-            (Action::Source, other),
-            (Action::Tree, "tree"),
-            (Action::Sort, "sort"),
-            (Action::NextChart, "chart"),
-            (Action::Baseline, "baseline"),
-            (Action::Rescan, "rescan"),
-            (Action::Menu, "menu"),
-            (Action::Help, "help"),
-            (Action::Quit, "quit"),
-        ] {
+        let named = hidden.chain(
+            [
+                (Action::In, "in"),
+                (Action::Out, "out"),
+                (Action::Source, other),
+                (Action::Tree, "tree"),
+                (Action::Sort, "sort"),
+                (Action::NextChart, "chart"),
+                (Action::Baseline, "baseline"),
+                (Action::Rescan, "rescan"),
+                (Action::Menu, "menu"),
+                (Action::Help, "help"),
+                (Action::Quit, "quit"),
+            ]
+            .map(|(action, name)| (action, name.to_owned())),
+        );
+        for (action, name) in named {
             if let Some(k) = self.bindings.first(action) {
-                hints.push((k, name));
+                let spans = vec![Span::styled(k, key), Span::styled(format!(" {name}"), word)];
+                hints.push(group(spans, act(action)));
             }
         }
-        for (k, name) in hints {
-            let spans = vec![Span::styled(k, key), Span::styled(format!(" {name}"), word)];
-            let w = width(&spans);
-            if x + w > area.x + room {
+        for hint in hints {
+            if x + group_width(&hint) > end {
                 break;
             }
-            x = put(buf, x, area.y, spans, w) + 2;
+            for (span, target) in hint {
+                let w = width(std::slice::from_ref(&span));
+                let after = put(buf, x, area.y, vec![span], w);
+                if let Some(target) = target {
+                    hits.push(Rect::new(x, area.y, after - x, 1), target);
+                }
+                x = after;
+            }
+            x += 2;
         }
     }
 
