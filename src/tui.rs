@@ -144,7 +144,7 @@ impl App {
             comparison: None,
             view: View::Projects { selected: 0 },
             sort: Sort::Size,
-            mode: BaselineMode::LastScan,
+            mode: BaselineMode::Day,
             scan: ScanState::Idle,
         };
         app.set_history(history);
@@ -412,7 +412,7 @@ impl App {
                     note: "removed",
                 }),
         );
-        self.sort_items(&mut rows);
+        sort_items(&mut rows, self.sort);
         // Nested worktrees overlap the items above, so they stay last whatever the sort.
         rows.extend(
             project
@@ -452,17 +452,9 @@ impl App {
                 })
             })
             .collect();
-        self.sort_items(&mut rows);
+        // This view ranks changes, so a removed item is not last for having no size.
+        sort_items(&mut rows, Sort::Change);
         rows
-    }
-
-    fn sort_items(&self, rows: &mut [ItemRow]) {
-        match self.sort {
-            Sort::Size => rows.sort_by_key(|r| std::cmp::Reverse(r.bytes.unwrap_or(0))),
-            Sort::Change => {
-                rows.sort_by_key(|r| std::cmp::Reverse(r.delta.unwrap_or(0).unsigned_abs()))
-            }
-        }
     }
 
     fn draw(&self, frame: &mut Frame) {
@@ -481,13 +473,12 @@ impl App {
             } => self.draw_items(frame, body, project, *selected),
             View::Changes { selected } => self.draw_changes(frame, body, *selected),
         }
-        let sort = if self.sort == Sort::Size {
-            "size"
-        } else {
-            "change"
+        let sort = match (&self.view, self.sort) {
+            (View::Changes { .. }, _) => "",
+            (_, Sort::Size) => "s:sort(size) ",
+            (_, Sort::Change) => "s:sort(change) ",
         };
-        let keys =
-            format!("↑↓/jk Enter:open Esc:back Tab:view s:sort({sort}) b:baseline r:rescan q:quit");
+        let keys = format!("↑↓/jk Enter:open Esc:back Tab:view {sort}b:baseline r:rescan q:quit");
         frame.render_widget(
             Paragraph::new(keys).style(Style::new().add_modifier(Modifier::DIM)),
             footer,
@@ -714,6 +705,15 @@ impl App {
             body,
             selected,
         );
+    }
+}
+
+fn sort_items(rows: &mut [ItemRow], sort: Sort) {
+    match sort {
+        Sort::Size => rows.sort_by_key(|r| std::cmp::Reverse(r.bytes.unwrap_or(0))),
+        Sort::Change => {
+            rows.sort_by_key(|r| std::cmp::Reverse(r.delta.unwrap_or(0).unsigned_abs()))
+        }
     }
 }
 
