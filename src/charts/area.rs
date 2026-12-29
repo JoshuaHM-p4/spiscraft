@@ -62,7 +62,7 @@ impl StackedArea<'_> {
             if filled == 8 {
                 cell.set_symbol(" ").set_bg(self.layers[lower].color);
             } else {
-                cell.set_symbol(LOWER_EIGHTHS[filled as usize])
+                cell.set_char(LOWER_EIGHTHS[filled as usize])
                     .set_fg(self.layers[lower].color);
                 if let Some(upper) = layer_at(bottom + 7) {
                     cell.set_bg(self.layers[upper].color);

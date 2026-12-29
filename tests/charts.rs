@@ -1,11 +1,11 @@
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::Rect;
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
 use ratatui::widgets::{StatefulWidget, Widget};
 
 use spiscraft::charts::{
     BarRow, BarsState, BrailleGraph, ChartStyle, KindsChart, Layer, Legend, LegendEntry,
-    LegendForm, Meter, Sample, Scale, Segment, StackedArea, StackedBars, Then, Treemap,
+    LegendForm, Meter, Sample, Scale, Segment, StackedArea, StackedBars, Symbol, Then, Treemap,
     TreemapNode, bar_frame, squarify,
 };
 
@@ -29,7 +29,19 @@ const STYLE: ChartStyle = ChartStyle {
         Color::Rgb(200, 200, 0),
         Color::Rgb(200, 0, 0),
     ],
+    symbol: Symbol::Braille,
 };
+
+/// Each symbol with the glyph of a full bar cell.
+const SYMBOLS: [(Symbol, &str); 3] = [
+    (Symbol::Braille, "⣿"),
+    (Symbol::Block, "█"),
+    (Symbol::Tty, "■"),
+];
+
+fn styled(symbol: Symbol) -> ChartStyle {
+    ChartStyle { symbol, ..STYLE }
+}
 
 fn seg(name: &str, color: Color, value: u64) -> Segment {
     Segment {
@@ -67,40 +79,143 @@ fn solid(cell: &Cell) -> Option<Color> {
     }
 }
 
-fn solid_count(buf: &Buffer, y: u16, color: Color) -> usize {
-    (0..buf.area.width)
-        .filter(|&x| solid(&buf[(x, y)]) == Some(color))
-        .count()
-}
-
 fn text(buf: &Buffer, y: u16) -> String {
     (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
 }
 
-fn render_bars(rows: &[BarRow], scale: Scale, progress: f32, width: u16, height: u16) -> Buffer {
-    let mut buf = Buffer::empty(Rect::new(0, 0, width, height));
-    let bars = StackedBars {
-        rows,
-        scale,
-        progress,
-        style: STYLE,
-    };
-    bars.render(buf.area, &mut buf, &mut BarsState::default());
-    buf
+/// Cells of row `y` that show `glyph` in `color`.
+fn glyph_count(buf: &Buffer, y: u16, glyph: &str, color: Color) -> usize {
+    (0..buf.area.width)
+        .filter(|&x| buf[(x, y)].symbol() == glyph && buf[(x, y)].fg == color)
+        .count()
 }
 
-#[test]
-fn bar_lengths_follow_values() {
-    let rows = [row(
+struct Bars {
+    progress: f32,
+    width: u16,
+    height: u16,
+    names: bool,
+    symbol: Symbol,
+}
+
+impl Bars {
+    fn at(progress: f32, width: u16, height: u16) -> Bars {
+        Bars {
+            progress,
+            width,
+            height,
+            names: false,
+            symbol: Symbol::Braille,
+        }
+    }
+
+    fn render(&self, rows: &[BarRow], scale: Scale) -> Buffer {
+        let mut buf = Buffer::empty(Rect::new(0, 0, self.width, self.height));
+        let bars = StackedBars {
+            rows,
+            scale,
+            progress: self.progress,
+            names: self.names,
+            style: styled(self.symbol),
+        };
+        bars.render(buf.area, &mut buf, &mut BarsState::default());
+        buf
+    }
+}
+
+fn render_bars(rows: &[BarRow], scale: Scale, progress: f32, width: u16, height: u16) -> Buffer {
+    Bars::at(progress, width, height).render(rows, scale)
+}
+
+fn src_and_target() -> [BarRow; 1] {
+    [row(
         "app",
         vec![seg("src", RED, 3), seg("target", BLUE, 1)],
         None,
-    )];
-    let buf = render_bars(&rows, Scale::Each, 1.0, 40, 2);
-    assert_eq!(solid_count(&buf, 1, RED), 30);
-    assert_eq!(solid_count(&buf, 1, BLUE), 10);
-    assert!(text(&buf, 0).starts_with("app"));
-    assert!(text(&buf, 0).ends_with("4 B"));
+    )]
+}
+
+#[test]
+fn bar_lengths_follow_values_in_every_symbol() {
+    for (symbol, full) in SYMBOLS {
+        let bars = Bars {
+            symbol,
+            ..Bars::at(1.0, 40, 2)
+        };
+        let buf = bars.render(&src_and_target(), Scale::Each);
+        assert_eq!(glyph_count(&buf, 1, full, RED), 30, "{symbol:?}");
+        assert_eq!(glyph_count(&buf, 1, full, BLUE), 10, "{symbol:?}");
+        assert!(text(&buf, 0).starts_with("app"));
+        assert!(text(&buf, 0).ends_with("4 B"));
+    }
+}
+
+#[test]
+fn bar_ends_mid_cell_in_the_symbol_step() {
+    let rows = [
+        row("a", vec![seg("x", RED, 1)], None),
+        row("b", vec![seg("x", RED, 5), seg("y", BLUE, 3)], None),
+    ];
+    let render = |symbol| {
+        Bars {
+            symbol,
+            ..Bars::at(1.0, 10, 4)
+        }
+        .render(&rows, Scale::Shared)
+    };
+
+    let braille = render(Symbol::Braille);
+    assert!(text(&braille, 1).starts_with("⣿⡇"), "{}", text(&braille, 1));
+    assert_eq!(braille[(1, 1)].fg, RED);
+    assert_eq!(braille[(2, 1)].fg, INACTIVE);
+
+    let block = render(Symbol::Block);
+    assert!(text(&block, 1).starts_with("█▎"), "{}", text(&block, 1));
+    let meet = &block[(6, 3)];
+    assert_eq!((meet.symbol(), meet.fg, meet.bg), ("▎", RED, BLUE));
+
+    let tty = render(Symbol::Tty);
+    for y in [1, 3] {
+        let bar = text(&tty, y);
+        assert!(
+            bar.chars().all(|c| c == '■' || tty_track(c)),
+            "tty draws whole cells only: {bar}"
+        );
+    }
+    assert_eq!(glyph_count(&tty, 1, "■", RED), 1);
+    assert_eq!(glyph_count(&tty, 3, "■", RED), 6);
+    assert_eq!(glyph_count(&tty, 3, "■", BLUE), 4);
+}
+
+/// The tty track is a glyph a Linux console font has, other than the fill.
+fn tty_track(c: char) -> bool {
+    c != '■' && (c.is_ascii() || "─·".contains(c))
+}
+
+#[test]
+fn names_show_on_bars_only_when_asked() {
+    for (symbol, _) in SYMBOLS {
+        let quiet = Bars {
+            symbol,
+            ..Bars::at(1.0, 40, 2)
+        };
+        let bar = text(&quiet.render(&src_and_target(), Scale::Each), 1);
+        assert!(!bar.contains("src") && !bar.contains("target"), "{bar}");
+
+        let named = Bars {
+            names: true,
+            ..quiet
+        };
+        let buf = named.render(&src_and_target(), Scale::Each);
+        let bar = text(&buf, 1);
+        for (name, color) in [("src", RED), ("target", BLUE)] {
+            let x = bar.find(&format!(" {name} ")).expect(name);
+            let x = bar[..x].chars().count() as u16 + 1;
+            let cell = &buf[(x, 1)];
+            assert_eq!(cell.fg, color, "{symbol:?} {name}");
+            assert!(cell.modifier.contains(Modifier::BOLD));
+        }
+    }
 }
 
 #[test]
@@ -111,10 +226,10 @@ fn shared_scale_measures_against_the_largest_row() {
     ];
     let each = render_bars(&rows, Scale::Each, 1.0, 40, 4);
     let shared = render_bars(&rows, Scale::Shared, 1.0, 40, 4);
-    assert_eq!(solid_count(&each, 1, RED), 40);
-    assert_eq!(solid_count(&each, 3, BLUE), 40);
-    assert_eq!(solid_count(&shared, 1, RED), 40);
-    assert_eq!(solid_count(&shared, 3, BLUE), 20);
+    assert_eq!(glyph_count(&each, 1, "⣿", RED), 40);
+    assert_eq!(glyph_count(&each, 3, "⣿", BLUE), 40);
+    assert_eq!(glyph_count(&shared, 1, "⣿", RED), 40);
+    assert_eq!(glyph_count(&shared, 3, "⣿", BLUE), 20);
 }
 
 fn changed_row() -> BarRow {
@@ -127,11 +242,19 @@ fn changed_row() -> BarRow {
 
 #[test]
 fn changed_row_starts_from_the_baseline_in_grey() {
-    let buf = render_bars(&[changed_row()], Scale::Each, 0.0, 40, 3);
-    assert_eq!(solid_count(&buf, 1, INACTIVE), 20);
-    for color in [RED, GREEN, BLUE] {
-        assert_eq!(solid_count(&buf, 1, color), 0);
+    for (symbol, full) in SYMBOLS {
+        let bars = Bars {
+            symbol,
+            ..Bars::at(0.0, 40, 3)
+        };
+        let buf = bars.render(&[changed_row()], Scale::Each);
+        assert_eq!(glyph_count(&buf, 1, full, INACTIVE), 20, "{symbol:?}");
+        for color in [RED, GREEN, BLUE] {
+            let colored = (0..40).filter(|&x| buf[(x, 1)].fg == color).count();
+            assert_eq!(colored, 0, "{symbol:?}");
+        }
     }
+    let buf = render_bars(&[changed_row()], Scale::Each, 0.0, 40, 3);
     let header = text(&buf, 0);
     assert!(header.trim_end().ends_with("2 B"), "{header}");
     assert!(!header.contains("4 B") && !header.contains("+2 B"));
@@ -142,10 +265,19 @@ fn changed_row_starts_from_the_baseline_in_grey() {
 
 #[test]
 fn changed_row_settles_on_now_lengths_in_colour() {
+    for (symbol, full) in SYMBOLS {
+        let bars = Bars {
+            symbol,
+            ..Bars::at(1.0, 40, 3)
+        };
+        let buf = bars.render(&[changed_row()], Scale::Each);
+        // The growth marker takes the cell where the old total ended.
+        assert_eq!(glyph_count(&buf, 1, full, RED), 29, "{symbol:?}");
+        assert_eq!(glyph_count(&buf, 1, full, GREEN), 10, "{symbol:?}");
+        let blue = (0..40).filter(|&x| buf[(x, 1)].fg == BLUE).count();
+        assert_eq!(blue, 0, "a kind only in then is gone");
+    }
     let buf = render_bars(&[changed_row()], Scale::Each, 1.0, 40, 3);
-    assert_eq!(solid_count(&buf, 1, RED), 30);
-    assert_eq!(solid_count(&buf, 1, GREEN), 10);
-    assert_eq!(solid_count(&buf, 1, BLUE), 0, "a kind only in then is gone");
     let header = text(&buf, 0);
     assert!(header.ends_with("4 B +2 B"), "{header}");
     assert_eq!(buf[(39, 0)].fg, GROW);
@@ -157,10 +289,15 @@ fn changed_row_settles_on_now_lengths_in_colour() {
 
 #[test]
 fn grown_row_marks_the_old_total() {
-    let buf = render_bars(&[changed_row()], Scale::Each, 1.0, 40, 3);
-    let marker = &buf[(20, 1)];
-    assert_eq!(marker.symbol(), "▏");
-    assert_eq!(marker.fg, GROW);
+    for (symbol, _) in SYMBOLS {
+        let bars = Bars {
+            symbol,
+            ..Bars::at(1.0, 40, 3)
+        };
+        let buf = bars.render(&[changed_row()], Scale::Each);
+        let marked: Vec<u16> = (0..40).filter(|&x| buf[(x, 1)].fg == GROW).collect();
+        assert_eq!(marked, [20], "{symbol:?}");
+    }
 }
 
 #[test]
@@ -171,16 +308,21 @@ fn a_name_under_the_growth_marker_moves_past_it_or_gives_way() {
             vec![seg("large file", GREEN, 18), seg("other", BLUE, 2)],
             Some(then(vec![seg("large file", GREEN, old)])),
         )];
-        let buf = render_bars(&rows, Scale::Each, 1.0, 20, 3);
+        let bars = Bars {
+            names: true,
+            symbol: Symbol::Block,
+            ..Bars::at(1.0, 20, 3)
+        };
+        let buf = bars.render(&rows, Scale::Each);
         (text(&buf, 1), buf)
     };
 
     let (bar, buf) = grown_from(3);
-    assert_eq!(bar, "   ▏large file      ");
+    assert_eq!(bar, "███▏ large file ████");
     assert_eq!(buf[(3, 1)].fg, GROW);
 
     let (bar, buf) = grown_from(8);
-    assert_eq!(bar, "        ▏           ");
+    assert_eq!(bar, "████████▏███████████");
     assert_eq!(buf[(8, 1)].fg, GROW);
 }
 
@@ -189,11 +331,16 @@ fn shrunk_row_hatches_what_it_left() {
     let mut shrunk = then(vec![seg("a", RED, 4)]);
     shrunk.grew = false;
     let rows = [row("app", vec![seg("a", RED, 1)], Some(shrunk))];
-    let buf = render_bars(&rows, Scale::Each, 1.0, 40, 3);
-    assert_eq!(solid_count(&buf, 1, RED), 10);
-    let hatched: Vec<u16> = (0..40).filter(|&x| buf[(x, 1)].fg == SHRINK).collect();
-    assert_eq!(hatched, (10..40).collect::<Vec<_>>());
-    assert!(hatched.iter().all(|&x| buf[(x, 1)].symbol() == "╱"));
+    for (symbol, full) in SYMBOLS {
+        let bars = Bars {
+            symbol,
+            ..Bars::at(1.0, 40, 3)
+        };
+        let buf = bars.render(&rows, Scale::Each);
+        assert_eq!(glyph_count(&buf, 1, full, RED), 10, "{symbol:?}");
+        let hatched: Vec<u16> = (0..40).filter(|&x| buf[(x, 1)].fg == SHRINK).collect();
+        assert_eq!(hatched, (10..40).collect::<Vec<_>>(), "{symbol:?}");
+    }
 }
 
 #[test]
@@ -249,6 +396,7 @@ fn selection_beyond_the_first_page_is_scrolled_into_view() {
         rows: &rows,
         scale: Scale::Each,
         progress: 1.0,
+        names: false,
         style: STYLE,
     };
     bars.render(buf.area, &mut buf, &mut state);
@@ -488,13 +636,17 @@ fn kinds_chart_lists_kinds_by_size_with_their_change() {
         segments: &segments,
         then: Some(&then),
         progress: 1.0,
+        names: false,
         format: &format,
         style: STYLE,
     };
     chart.render(buf.area, &mut buf);
     for y in 0..3 {
         assert_eq!(
-            (solid_count(&buf, y, BLUE), solid_count(&buf, y, RED)),
+            (
+                glyph_count(&buf, y, "⣿", BLUE),
+                glyph_count(&buf, y, "⣿", RED)
+            ),
             (8, 24)
         );
     }
@@ -574,6 +726,7 @@ fn widgets_stay_inside_tiny_areas() {
                 rows: &rows,
                 scale: Scale::Shared,
                 progress,
+                names: true,
                 style: STYLE,
             }
             .render(area, &mut buf, &mut state);
@@ -581,6 +734,7 @@ fn widgets_stay_inside_tiny_areas() {
                 segments: &segments,
                 then: Some(&segments[..1]),
                 progress,
+                names: true,
                 format: &label,
                 style: STYLE,
             }

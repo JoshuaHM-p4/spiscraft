@@ -3,9 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::StatefulWidget;
 
-use super::{
-    ChartStyle, LEFT_EIGHTHS, Segment, blend, clamp_progress, clip, contrast, put, text_width,
-};
+use super::{ChartStyle, Segment, blend, clamp_progress, clip, put, text_width};
 
 /// The picture at the baseline, present only when the size changed since then.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,14 +222,18 @@ fn layout<'a>(
         .collect()
 }
 
-/// Draws `frame` on every row of `area`, with segment names on the middle row when `names`
-/// is true and a segment has room for its name. A name that the growth marker would cut
-/// starts after the marker, or is left out when it no longer fits.
+/// Draws `frame` on every row of `area` in the style's symbol, over a dim track. Lengths
+/// round to the symbol's step. With `names`, a segment with room for its name shows it on
+/// the middle row in the segment's colour. A name that the growth marker would cut starts
+/// after the marker, or is left out when it no longer fits.
 pub fn draw_bar(buf: &mut Buffer, frame: &BarFrame, area: Rect, style: &ChartStyle, names: bool) {
+    let glyphs = style.symbol.bar();
+    let step = glyphs.step();
+    let snap = |eighths: u32| (eighths + step / 2) / step * step;
     let rows = area.top()..area.bottom();
     for y in rows.clone() {
         for x in area.left()..area.right() {
-            buf[(x, y)].set_symbol("─").set_fg(style.inactive);
+            buf[(x, y)].set_symbol(glyphs.track).set_fg(style.inactive);
         }
     }
     if !frame.visible {
@@ -242,29 +244,34 @@ pub fn draw_bar(buf: &mut Buffer, frame: &BarFrame, area: Rect, style: &ChartSty
         .iter()
         .scan(0, |end, piece| {
             *end += piece.eighths;
-            Some(*end)
+            Some(snap(*end))
         })
         .collect();
     let piece_at = |pos: u32| ends.iter().position(|&end| end > pos);
     for c in 0..area.width {
         let start = u32::from(c) * 8;
         let Some(k) = piece_at(start) else { break };
-        let color = frame.pieces[k].color;
         let filled = ends[k].min(start + 8) - start;
-        let right = (filled < 8).then(|| piece_at(start + 7)).flatten();
+        let right = (filled < 8 && style.symbol.shares_cells())
+            .then(|| piece_at(start + 7))
+            .flatten();
         for y in rows.clone() {
             let cell = &mut buf[(area.x + c, y)];
-            if filled == 8 {
-                cell.set_symbol(" ").set_bg(color);
-            } else {
-                cell.set_symbol(LEFT_EIGHTHS[filled as usize]).set_fg(color);
-                if let Some(right) = right {
-                    cell.set_bg(frame.pieces[right].color);
-                }
+            cell.set_symbol(glyphs.fill[(filled / step) as usize])
+                .set_fg(frame.pieces[k].color);
+            if let Some(right) = right {
+                cell.set_bg(frame.pieces[right].color);
             }
         }
     }
-    let marker = match frame.ghost {
+    let ghost = frame.ghost.map(|ghost| match ghost {
+        Ghost::Grew { at } => Ghost::Grew { at: snap(at) },
+        Ghost::Shrank { from, to } => Ghost::Shrank {
+            from: snap(from),
+            to: snap(to),
+        },
+    });
+    let marker = match ghost {
         Some(Ghost::Grew { at }) if area.width > 0 => Some((at / 8).min(u32::from(area.width) - 1)),
         _ => None,
     };
@@ -274,27 +281,33 @@ pub fn draw_bar(buf: &mut Buffer, frame: &BarFrame, area: Rect, style: &ChartSty
         let first = start.div_ceil(8);
         let last = (end / 8).max(first);
         start = end;
+        // The name with a space on each side, from the second cell of the segment.
         let name_width = u32::from(text_width(piece.name));
         let mut from = first + 1;
-        if let Some(c) = marker.filter(|c| (from..from + name_width).contains(c)) {
+        if let Some(c) = marker.filter(|c| (from..from + name_width + 2).contains(c)) {
             from = c + 1;
         }
-        if names && from + name_width < last {
-            let style = Style::new().fg(contrast(piece.color)).bg(piece.color);
+        if names && from + name_width + 2 < last {
+            for x in [from, from + name_width + 1] {
+                buf[(area.x + x as u16, middle)].set_symbol(" ");
+            }
+            let style = Style::new().fg(piece.color).add_modifier(Modifier::BOLD);
             put(
                 buf,
-                area.x + from as u16,
+                area.x + from as u16 + 1,
                 middle,
                 piece.name,
-                (last - from) as u16,
+                name_width as u16,
                 style,
             );
         }
     }
-    match (frame.ghost, marker) {
+    match (ghost, marker) {
         (Some(Ghost::Grew { at }), Some(c)) => {
-            let symbol = if at - c * 8 >= 4 { "▕" } else { "▏" };
-            let under = piece_at(at).map(|k| frame.pieces[k].color);
+            let symbol = glyphs.marker[usize::from(at - c * 8 >= 4)];
+            let under = piece_at(at)
+                .filter(|_| style.symbol.shares_cells())
+                .map(|k| frame.pieces[k].color);
             for y in rows {
                 let cell = &mut buf[(area.x + c as u16, y)];
                 cell.set_symbol(symbol).set_fg(style.grow);
@@ -307,7 +320,9 @@ pub fn draw_bar(buf: &mut Buffer, frame: &BarFrame, area: Rect, style: &ChartSty
             let hatch = Style::new().fg(style.shrink).add_modifier(Modifier::DIM);
             for c in from.div_ceil(8)..to.div_ceil(8).min(u32::from(area.width)) {
                 for y in rows.clone() {
-                    buf[(area.x + c as u16, y)].set_symbol("╱").set_style(hatch);
+                    buf[(area.x + c as u16, y)]
+                        .set_symbol(glyphs.hatch)
+                        .set_style(hatch);
                 }
             }
         }
@@ -323,6 +338,8 @@ pub struct StackedBars<'a> {
     pub scale: Scale,
     /// From 0 to 1, where 1 is the settled picture.
     pub progress: f32,
+    /// Whether segment names are written on the bars.
+    pub names: bool,
     pub style: ChartStyle,
 }
 
@@ -467,7 +484,13 @@ impl StackedBars<'_> {
         }
 
         if lines.height > 1 {
-            draw_bar(buf, &frame, Rect::new(x, y + 1, width, 1), style, true);
+            draw_bar(
+                buf,
+                &frame,
+                Rect::new(x, y + 1, width, 1),
+                style,
+                self.names,
+            );
         }
         if let (Some(then), true) = (then, lines.height > 2) {
             let caption = Style::new().fg(style.inactive);

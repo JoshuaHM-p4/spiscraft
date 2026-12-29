@@ -20,7 +20,7 @@ use ratatui::widgets::{Block, StatefulWidget, Widget};
 
 use spiscraft::charts::{
     BarRow, BarsState, BrailleGraph, ChartStyle, KindsChart, Layer, Legend, LegendEntry,
-    LegendForm, Meter, Sample, Scale, Segment, StackedArea, StackedBars, Then, Treemap,
+    LegendForm, Meter, Sample, Scale, Segment, StackedArea, StackedBars, Symbol, Then, Treemap,
     TreemapNode,
 };
 
@@ -155,6 +155,7 @@ const PALETTES: [Palette; 3] = [
             grow: rgb(0xff8c3c),
             shrink: rgb(0x50beff),
             meter: [rgb(0x50c878), rgb(0xe6c846), rgb(0xf05050)],
+            symbol: Symbol::Braille,
         },
     },
     Palette {
@@ -179,6 +180,7 @@ const PALETTES: [Palette; 3] = [
             grow: rgb(0xd25f00),
             shrink: rgb(0x006ec8),
             meter: [rgb(0x28a05a), rgb(0xdca000), rgb(0xd23232)],
+            symbol: Symbol::Braille,
         },
     },
     Palette {
@@ -203,6 +205,7 @@ const PALETTES: [Palette; 3] = [
             grow: Color::Yellow,
             shrink: Color::Cyan,
             meter: [Color::Green, Color::Yellow, Color::Red],
+            symbol: Symbol::Braille,
         },
     },
 ];
@@ -428,6 +431,7 @@ fn draw(app: &mut App, area: Rect, buf: &mut Buffer) {
                 rows: &rows,
                 scale: app.scale,
                 progress: app.progress,
+                names: true,
                 style,
             };
             bars.render(chart, buf, &mut app.bars);
@@ -440,6 +444,7 @@ fn draw(app: &mut App, area: Rect, buf: &mut Buffer) {
                 segments: &now,
                 then: then.as_deref(),
                 progress: app.progress,
+                names: true,
                 format: &human,
                 style,
             }

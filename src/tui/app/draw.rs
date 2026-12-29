@@ -10,7 +10,7 @@ use ratatui::widgets::{Paragraph, Widget, Wrap};
 use super::{App, Overlay, ScanState};
 use crate::charts::{
     BrailleGraph, ChartStyle, KindsChart, Legend, LegendForm, Meter, Scale, StackedArea,
-    StackedBars, Treemap, bar_frame, draw_bar,
+    StackedBars, Symbol, Treemap, bar_frame, draw_bar,
 };
 use crate::config::{self, Baseline, Chart, Panel};
 use crate::format::{age, delta, local_day, size};
@@ -50,6 +50,7 @@ pub(super) fn chart_style(theme: &Theme) -> ChartStyle {
         grow: theme.grow,
         shrink: theme.shrink,
         meter: [theme.meter_start, theme.meter_mid, theme.meter_end],
+        symbol: Symbol::default(),
     }
 }
 
@@ -593,6 +594,7 @@ impl App {
                     rows: &bars,
                     scale,
                     progress,
+                    names: false,
                     style,
                 };
                 let mut state = self.bars;
@@ -607,6 +609,7 @@ impl App {
                     segments: &now,
                     then: then.as_deref(),
                     progress,
+                    names: false,
                     format: &size,
                     style,
                 }

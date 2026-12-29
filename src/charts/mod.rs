@@ -7,6 +7,7 @@ mod bars;
 mod graph;
 mod kinds;
 mod legend;
+mod symbol;
 mod treemap;
 
 pub use area::{Layer, Sample, StackedArea};
@@ -17,6 +18,7 @@ pub use bars::{
 pub use graph::{BrailleGraph, Meter};
 pub use kinds::KindsChart;
 pub use legend::{Legend, LegendEntry, LegendForm};
+pub use symbol::Symbol;
 pub use treemap::{Treemap, TreemapNode, squarify};
 
 use ratatui::buffer::Buffer;
@@ -24,7 +26,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::Span;
 
-/// Colours shared by every chart.
+/// The colours and symbol shared by every chart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChartStyle {
     pub fg: Color,
@@ -35,6 +37,7 @@ pub struct ChartStyle {
     pub grow: Color,
     pub shrink: Color,
     pub meter: [Color; 3],
+    pub symbol: Symbol,
 }
 
 /// One coloured part of a stacked bar.
@@ -48,7 +51,7 @@ pub struct Segment {
 /// Left-aligned blocks filling 1 to 8 eighths of a cell, indexed by eighths.
 const LEFT_EIGHTHS: [&str; 9] = [" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"];
 /// Bottom-aligned blocks filling 1 to 8 eighths of a cell, indexed by eighths.
-const LOWER_EIGHTHS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+const LOWER_EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 fn clip(area: Rect, buf: &Buffer) -> Rect {
     area.intersection(*buf.area())

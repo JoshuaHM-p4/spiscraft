@@ -16,6 +16,8 @@ pub struct KindsChart<'a> {
     pub then: Option<&'a [Segment]>,
     /// From 0 to 1, where 1 is the settled picture.
     pub progress: f32,
+    /// Whether kind names are written on the bar.
+    pub names: bool,
     /// Formats a size in bytes for the legend.
     pub format: &'a dyn Fn(u64) -> String,
     pub style: ChartStyle,
@@ -81,7 +83,7 @@ impl Widget for KindsChart<'_> {
             &self.style,
         );
         let bar = Rect::new(area.x, area.y, area.width, BAR_HEIGHT.min(area.height));
-        draw_bar(buf, &frame, bar, &self.style, true);
+        draw_bar(buf, &frame, bar, &self.style, self.names);
         let below = area.height.saturating_sub(BAR_HEIGHT + 1);
         if below > 0 {
             let entries = self.legend();
