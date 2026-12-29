@@ -275,9 +275,7 @@ impl App {
     fn stack_left(&self, left: Rect, areas: &mut Areas) {
         let shown = |p| self.shown(p);
         let disk_height = if left.height >= 36 { 8 } else { 6 };
-        let agents_height = (self.agent_rows_wanted() + 2)
-            .min(left.height * 2 / 5)
-            .max(3);
+        let agents_height = (self.agent_rows_wanted() + 2).min(left.height / 3).max(3);
         let mut panels = Vec::new();
         if shown(Panel::Disk) {
             let fill = !shown(Panel::Chart) && !shown(Panel::Agents);
@@ -400,10 +398,10 @@ impl App {
                     format!("  {}", delta(moved)),
                     Style::new().fg(color),
                 ));
-                free.push(Span::styled(
-                    format!(" since {}", self.baseline_label()),
-                    dim,
-                ));
+                let since = Span::styled(format!(" since {}", self.baseline_label()), dim);
+                if width(&free) + width(std::slice::from_ref(&since)) <= w {
+                    free.push(since);
+                }
             }
         }
         let rows = inner.height;
