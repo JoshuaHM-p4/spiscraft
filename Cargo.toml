@@ -1,0 +1,27 @@
+[package]
+name = "projwatch"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+description = "Shows which project under a folder uses disk space and what grew since earlier snapshots"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+# Already in the tree through crossterm; only the `fs` feature (statvfs) is added.
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+strip = true
+lto = "thin"
