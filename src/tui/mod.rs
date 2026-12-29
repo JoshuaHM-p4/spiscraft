@@ -4,6 +4,7 @@
 mod app;
 pub mod keys;
 pub mod list;
+mod plot;
 mod table;
 
 use std::path::{Path, PathBuf};

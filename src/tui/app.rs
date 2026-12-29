@@ -3,21 +3,26 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::KeyEvent;
 
 use super::keys::{Action, Bindings, GG, Key};
 use super::list::{self, Fold, ListOptions, Row, RowId, Shape, Sort, Source};
-use crate::config::{Baseline, Config, Panel, SPLIT};
+use crate::charts::BarsState;
+use crate::config::{Baseline, Chart, Config, Panel, SPLIT, Scale};
 use crate::diff::{Diff, diff};
-use crate::history::baseline_at;
+use crate::history::{baseline_at, same_sizes};
 use crate::model::Snapshot;
 use crate::theme::Theme;
 
 mod draw;
 
 const DAY: i64 = 86_400;
+/// How long the change animation plays.
+const ANIMATION: Duration = Duration::from_millis(1600);
+/// Time between animation frames, about 30 a second.
+const FRAME: Duration = Duration::from_millis(33);
 
 /// Everything the app starts from.
 pub struct Setup {
@@ -51,6 +56,17 @@ pub enum Effect {
     Open(PathBuf),
 }
 
+/// The change animation: bars and change text go from the baseline to now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Animation {
+    Settled,
+    /// Starts at the next tick.
+    Queued,
+    Playing {
+        start: Instant,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScanState {
     Idle,
@@ -82,6 +98,11 @@ pub struct App {
     /// List rows that fit in the last frame, for paging.
     page: usize,
     scan: ScanState,
+    animation: Animation,
+    /// The time of the last tick.
+    clock: Option<Instant>,
+    /// Selection and scroll of the bars chart.
+    bars: BarsState,
     /// A problem to show in the footer until the next key.
     status: Option<String>,
     now: i64,
@@ -123,11 +144,15 @@ impl App {
             reverse: false,
             page: 10,
             scan: ScanState::Idle,
+            animation: Animation::Settled,
+            clock: None,
+            bars: BarsState::default(),
             status: None,
             now: setup.now,
             utc_offset: setup.utc_offset,
         };
         app.compare();
+        app.animate();
         app
     }
 
@@ -150,8 +175,15 @@ impl App {
     /// A scan finished; `snapshots` are the root's history after it.
     pub fn scanned(&mut self, snapshots: Vec<Snapshot>) {
         self.scan = ScanState::Idle;
+        let moved = match (self.snapshots.last(), snapshots.last()) {
+            (Some(old), Some(new)) => !same_sizes(old, new),
+            _ => false,
+        };
         self.snapshots = snapshots;
         self.compare();
+        if moved {
+            self.animate();
+        }
     }
 
     /// Switches to another project directory with its history.
@@ -160,16 +192,53 @@ impl App {
         self.snapshots = snapshots;
         self.views = Default::default();
         self.compare();
+        self.animate();
     }
 
-    /// Moves time forward.
-    pub fn tick(&mut self, _now: Instant, unix: i64) {
+    /// Moves time forward: `now` for the animation, `unix` in seconds for dates and ages.
+    pub fn tick(&mut self, now: Instant, unix: i64) {
         self.now = unix;
+        self.clock = Some(now);
+        self.animation = match self.animation {
+            Animation::Queued => Animation::Playing { start: now },
+            Animation::Playing { start } if now.duration_since(start) >= ANIMATION => {
+                Animation::Settled
+            }
+            other => other,
+        };
     }
 
     /// When the app wants to be drawn again without input, or `None` to wait for input.
-    pub fn next_frame(&self, _now: Instant) -> Option<Instant> {
-        None
+    pub fn next_frame(&self, now: Instant) -> Option<Instant> {
+        match self.animation {
+            Animation::Settled => None,
+            Animation::Queued | Animation::Playing { .. } => Some(now + FRAME),
+        }
+    }
+
+    /// Plays the change animation from the start when there is a change to show.
+    fn animate(&mut self) {
+        let changed = self.diff().is_some_and(|d| {
+            let agents = d.agents.iter().flatten();
+            d.projects
+                .iter()
+                .chain(agents)
+                .any(|p| p.change.delta() != 0)
+        });
+        if self.config.animations && changed {
+            self.animation = Animation::Queued;
+        }
+    }
+
+    /// From 0 to 1, where 1 is the settled picture.
+    fn progress(&self) -> f32 {
+        match (self.animation, self.clock) {
+            (Animation::Settled, _) => 1.0,
+            (Animation::Playing { start }, Some(now)) => {
+                (now.duration_since(start).as_secs_f32() / ANIMATION.as_secs_f32()).min(1.0)
+            }
+            _ => 0.0,
+        }
     }
 
     fn current(&self) -> Option<&Snapshot> {
@@ -237,11 +306,16 @@ impl App {
             Action::Sort => self.sort = self.sort.next(),
             Action::Reverse => self.reverse = !self.reverse,
             Action::Baseline => {
-                let all = Baseline::ALL;
-                let at = all.iter().position(|&b| b == self.config.baseline);
-                self.config.baseline = all[at.map_or(0, |i| (i + 1) % all.len())];
+                self.config.baseline = cycle(Baseline::ALL, self.config.baseline, 1);
                 self.compare();
+                self.animate();
             }
+            Action::NextChart => self.config.chart = cycle(Chart::ALL, self.config.chart, 1),
+            Action::PrevChart => {
+                self.config.chart = cycle(Chart::ALL, self.config.chart, Chart::ALL.len() - 1)
+            }
+            Action::Scale => self.config.scale = cycle(Scale::ALL, self.config.scale, 1),
+            Action::Replay => self.animate(),
             Action::Disk => self.toggle_panel(Panel::Disk),
             Action::Chart => self.toggle_panel(Panel::Chart),
             Action::Agents => self.toggle_panel(Panel::Agents),
@@ -397,4 +471,10 @@ impl App {
             .map(|e| format!("{e:#}"));
         Effect::Quit { save_error }
     }
+}
+
+/// The value `by` steps after `value` in `all`, wrapping around.
+fn cycle<T: Copy + PartialEq>(all: &[T], value: T, by: usize) -> T {
+    let at = all.iter().position(|&v| v == value).unwrap_or(0);
+    all[(at + by) % all.len()]
 }

@@ -8,13 +8,17 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget, Wrap};
 
 use super::{App, ScanState};
-use crate::charts::{BrailleGraph, ChartStyle, Meter};
-use crate::config::{Baseline, Panel};
-use crate::format::{age, delta, size};
-use crate::model::{GIB, Project, Snapshot};
+use crate::charts::{
+    BrailleGraph, ChartStyle, KindsChart, Legend, LegendForm, Meter, Scale, StackedArea,
+    StackedBars, Treemap,
+};
+use crate::config::{self, Baseline, Chart, Panel};
+use crate::format::{age, delta, local_day, size};
+use crate::model::{GIB, MIB, Project, Snapshot};
 use crate::theme::Theme;
 use crate::tui::keys::Action;
-use crate::tui::list::Source;
+use crate::tui::list::{Row, RowId, Source};
+use crate::tui::plot::{self, Scope};
 use crate::tui::table;
 
 /// Two columns from this width.
@@ -377,7 +381,7 @@ impl App {
         ];
         if let Some(base) = self.baseline() {
             let moved = current.fs_free as i64 - base.fs_free as i64;
-            if moved != 0 {
+            if moved.unsigned_abs() >= MIB / 10 {
                 let color = if moved > 0 { t.shrink } else { t.grow };
                 free.push(Span::styled(
                     format!("  {}", delta(moved)),
@@ -423,7 +427,7 @@ impl App {
         let shifted: Vec<f64> = series.iter().map(|v| v - floor).collect();
         BrailleGraph {
             series: &shifted,
-            max: Some((high - floor) * 1.2),
+            max: Some((high - floor) * 2.0),
             style: chart_style(t),
         }
         .render(area, buf);
@@ -461,10 +465,174 @@ impl App {
         }
     }
 
+    /// The entry the chart covers: the one gone into, or the one whose child row the cursor
+    /// is on in the tree. `None` covers everything.
+    fn scope_entry(&self, rows: &[Row], cursor: usize) -> Option<String> {
+        match (&self.view().inside, self.config.tree) {
+            (Some(inside), false) => Some(inside.clone()),
+            (_, true) => match rows.get(cursor).map(|r| &r.id) {
+                Some(RowId::Item { entry, .. } | RowId::Nested { entry, .. }) => {
+                    Some(entry.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn draw_chart(&mut self, buf: &mut Buffer, area: Rect) {
+        let rows = self.rows();
+        let cursor = self.cursor(&rows);
+        let entry = self.scope_entry(&rows, cursor);
+        let scope = entry.as_deref().map_or(Scope::All, Scope::Entry);
+        let what = match scope {
+            Scope::All => format!("all {}", self.source.name()),
+            Scope::Entry(name) => name.to_owned(),
+        };
+        let chart = self.config.chart;
         let mut panel = PanelBox::new(self.theme.chart_box);
-        panel.top_left.push(self.hot("chart", Action::Chart, true));
-        panel.draw(buf, area);
+        let mut title = self.hot("chart", Action::Chart, true);
+        title.push(self.plain(format!(" · {} · {what}", chart.key()), true));
+        panel.top_left.push(title);
+        if chart == Chart::Bars {
+            let scale = format!("scale {}", self.config.scale.key());
+            panel.top_right.push(self.hot(&scale, Action::Scale, true));
+        }
+        let inner = panel.draw(buf, area);
+        let Some(current) = self.current() else {
+            return;
+        };
+        if inner.is_empty() {
+            return;
+        }
+        let theme = &self.theme;
+        let style = chart_style(theme);
+        let source = self.source;
+        if plot::group(current, source).is_empty() {
+            let text = format!("no {} to chart", source.name());
+            buf.set_stringn(
+                inner.x,
+                inner.y,
+                text,
+                usize::from(inner.width),
+                Style::new().fg(theme.inactive_fg),
+            );
+            return;
+        }
+        let entries = plot::legend(current, source, scope, theme);
+        let legend = Legend {
+            entries: &entries,
+            form: LegendForm::Compact,
+            style,
+        };
+        let legend_height = legend.height(inner.width);
+        let mut body = inner;
+        if chart != Chart::Kinds && legend_height > 0 && inner.height >= legend_height + 8 {
+            body.height -= legend_height + 1;
+            let at = Rect::new(
+                inner.x,
+                inner.bottom() - legend_height,
+                inner.width,
+                legend_height,
+            );
+            legend.render(at, buf);
+        }
+        let names: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.parent.is_none())
+            .filter_map(|r| match &r.id {
+                RowId::Entry(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let paths: Vec<&str> = rows
+            .iter()
+            .filter_map(|r| match &r.id {
+                RowId::Item { entry: e, path } if Some(e) == entry.as_ref() => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        let under_cursor = rows.get(cursor).map(|r| &r.id);
+        let selected_path = match under_cursor {
+            Some(RowId::Item { path, .. }) => Some(path.as_str()),
+            _ => None,
+        };
+        let selected_name = top_entry(&rows, cursor);
+        let base = self.baseline();
+        let offset = self.utc_offset;
+        let progress = self.progress();
+        match (chart, scope) {
+            (Chart::Bars, _) => {
+                let (bars, selected) = match scope {
+                    Scope::All => (
+                        plot::entry_bars(current, base, source, &names, theme, offset),
+                        selected_name.and_then(|n| names.iter().position(|&m| m == n)),
+                    ),
+                    Scope::Entry(name) => (
+                        plot::item_bars(current, base, source, name, &paths, theme, offset),
+                        selected_path.and_then(|p| paths.iter().position(|&q| q == p)),
+                    ),
+                };
+                let scale = match self.config.scale {
+                    config::Scale::Each => Scale::Each,
+                    config::Scale::Shared => Scale::Shared,
+                };
+                let widget = StackedBars {
+                    rows: &bars,
+                    scale,
+                    progress,
+                    style,
+                };
+                let mut state = self.bars;
+                state.selected = selected;
+                ratatui::widgets::StatefulWidget::render(widget, body, buf, &mut state);
+                self.bars = state;
+            }
+            (Chart::Kinds, _) => {
+                let now = plot::kinds(current, source, scope, theme);
+                let then = base.map(|b| plot::kinds(b, source, scope, theme));
+                KindsChart {
+                    segments: &now,
+                    then: then.as_deref(),
+                    progress,
+                    format: &size,
+                    style,
+                }
+                .render(body, buf);
+            }
+            (Chart::Timeline, _) => {
+                let (layers, samples) = plot::timeline(&self.snapshots, source, scope, theme);
+                let first = samples
+                    .first()
+                    .map_or(String::new(), |s| local_day(s.time, offset));
+                StackedArea {
+                    layers: &layers,
+                    samples: &samples,
+                    now: self.now,
+                    y_label: &size,
+                    x_labels: (&first, "now"),
+                    empty_text: "nothing to show yet",
+                    style,
+                }
+                .render(body, buf);
+            }
+            (Chart::Treemap, Scope::All) => {
+                let nodes = plot::entry_tiles(current, source, &names, selected_name, theme);
+                Treemap {
+                    nodes: &nodes,
+                    style,
+                }
+                .render(body, buf);
+            }
+            (Chart::Treemap, Scope::Entry(name)) => {
+                let nodes = plot::item_tiles(current, source, name, &paths, selected_path, theme);
+                Treemap {
+                    nodes: &nodes,
+                    style,
+                }
+                .render(body, buf);
+            }
+        }
     }
 
     fn draw_agents(&self, buf: &mut Buffer, area: Rect) {
@@ -523,6 +691,7 @@ impl App {
             tree: self.config.tree,
             now: self.now,
             utc_offset: self.utc_offset,
+            progress: self.progress(),
         };
         let mut offset = self.view().offset;
         self.page = table::draw(buf, inner, &rows, selected, &mut offset, &look);
@@ -697,4 +866,16 @@ impl App {
     fn baseline(&self) -> Option<&Snapshot> {
         self.comparison.as_ref().map(|(i, _)| &self.snapshots[*i])
     }
+}
+
+/// The name of the top-level entry the cursor's row is or belongs to.
+fn top_entry(rows: &[Row], cursor: usize) -> Option<&str> {
+    let mut row = rows.get(cursor)?;
+    while let Some(parent) = &row.parent {
+        match rows.iter().find(|r| &r.id == parent) {
+            Some(up) => row = up,
+            None => break,
+        }
+    }
+    Some(row.id.entry())
 }

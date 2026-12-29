@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -456,4 +457,77 @@ fn layouts_by_window_size() {
     assert_eq!(panels(&mut h, 120, 15), ["┐projects"]);
     assert_eq!(h.screen(1, 1), ["s"]);
     assert_eq!(h.screen(12, 2)[0].trim_end(), "spiscraft");
+}
+
+/// The chart panel's title line.
+fn chart_title(h: &mut Harness) -> String {
+    let lines = h.screen(160, 45);
+    let line = find(&lines, "┐chart").1;
+    let start = line.find("┐chart").unwrap();
+    let end = start + line[start..].find('┌').unwrap();
+    line[start + "┐".len()..end].to_owned()
+}
+
+#[test]
+fn chart_keys_cycle_the_charts_and_the_title_follows_the_cursor_in() {
+    let mut h = harness(three_projects(), Config::default());
+    assert_eq!(chart_title(&mut h), "chart · bars · all projects");
+    for chart in ["kinds", "timeline", "treemap", "bars"] {
+        h.press(&["v"]);
+        assert_eq!(
+            chart_title(&mut h),
+            format!("chart · {chart} · all projects")
+        );
+    }
+    h.press(&["V"]);
+    assert_eq!(chart_title(&mut h), "chart · treemap · all projects");
+    h.press(&["l"]);
+    assert_eq!(chart_title(&mut h), "chart · treemap · alpha");
+    h.press(&["h", "e", "j", "l"]);
+    assert_eq!(chart_title(&mut h), "chart · treemap · all projects");
+    h.press(&["l"]);
+    assert_eq!(chart_title(&mut h), "chart · treemap · beta");
+}
+
+fn grown() -> Vec<Snapshot> {
+    vec![
+        snapshot(
+            NOW - 2 * 86_400,
+            vec![project(
+                "alpha",
+                &[("node_modules", Kind::NodeModules, 100)],
+            )],
+        ),
+        snapshot(
+            NOW - HOUR,
+            vec![project(
+                "alpha",
+                &[("node_modules", Kind::NodeModules, 300)],
+            )],
+        ),
+    ]
+}
+
+#[test]
+fn a_change_animates_once_and_then_the_app_waits() {
+    let start = Instant::now();
+    let mut h = harness(grown(), Config::default());
+    assert!(h.app.next_frame(start).is_some());
+    let first = h.buffer(160, 45);
+    h.app.tick(start, NOW);
+    let later = start + Duration::from_secs(2);
+    h.app.tick(later, NOW);
+    assert_eq!(h.app.next_frame(later), None);
+    let settled = h.buffer(160, 45);
+    assert_ne!(first, settled);
+
+    let still = Config {
+        animations: false,
+        ..Config::default()
+    };
+    let mut h = harness(grown(), still);
+    assert_eq!(h.app.next_frame(start), None);
+    assert_eq!(h.buffer(160, 45), settled);
+    h.press(&["."]);
+    assert_eq!(h.app.next_frame(start), None);
 }

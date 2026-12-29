@@ -6,7 +6,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::list::{Fold, Label, Row};
-use crate::charts::{ChartStyle, Segment, bar_frame, draw_bar};
+use crate::charts::{ChartStyle, Segment, bar_frame, draw_bar, fade};
 use crate::format;
 use crate::model::{Kind, MIB};
 use crate::theme::Theme;
@@ -27,6 +27,8 @@ pub struct Look<'a> {
     pub tree: bool,
     pub now: i64,
     pub utc_offset: i32,
+    /// The change animation, from 0 to 1 where 1 is settled.
+    pub progress: f32,
 }
 
 struct Cells {
@@ -189,7 +191,10 @@ fn cells(row: &Row, look: &Look) -> Cells {
         c if c.unsigned_abs() < MIB / 10 => Span::raw(""),
         c => {
             let color = if c > 0 { t.grow } else { t.shrink };
-            Span::styled(format::delta(c), Style::new().fg(color))
+            match fade(t.inactive_fg, color, look.progress) {
+                Some(color) => Span::styled(format::delta(c), Style::new().fg(color)),
+                None => Span::raw(" ".repeat(format::delta(c).len())),
+            }
         }
     };
     let modified = Span::styled(

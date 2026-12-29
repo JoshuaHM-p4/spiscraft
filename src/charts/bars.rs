@@ -99,7 +99,6 @@ pub fn bar_frame<'a>(
     };
     let progress = clamp_progress(progress);
     if progress < EASE_START {
-        let quarter = ((progress - BLINK_START) / ((EASE_START - BLINK_START) / 4.0)) as i32;
         return BarFrame {
             pieces: layout(
                 then.iter()
@@ -107,7 +106,7 @@ pub fn bar_frame<'a>(
                 full,
                 cells,
             ),
-            visible: progress < BLINK_START || quarter % 2 == 1,
+            visible: blinked_on(progress),
             now_shown: false,
             ghost: None,
         };
@@ -167,6 +166,24 @@ pub fn bar_frame<'a>(
             std::cmp::Ordering::Equal => None,
         },
     }
+}
+
+/// Whether a changed bar shows at `progress` while it still shows the baseline: it blinks
+/// twice before it starts to move.
+fn blinked_on(progress: f32) -> bool {
+    let quarter = ((progress - BLINK_START) / ((EASE_START - BLINK_START) / 4.0)) as i32;
+    progress < BLINK_START || quarter % 2 == 1
+}
+
+/// The colour of text that changes along with a bar at `progress`: `then` while the bar shows
+/// the baseline, `None` while it is blinked off, then fading to `now` as the bar moves.
+pub fn fade(then: Color, now: Color, progress: f32) -> Option<Color> {
+    let progress = clamp_progress(progress);
+    if progress < EASE_START {
+        return blinked_on(progress).then_some(then);
+    }
+    let t = ease((progress - EASE_START) / (1.0 - EASE_START));
+    Some(blend(then, now, t))
 }
 
 fn ease(t: f32) -> f32 {

@@ -12,6 +12,7 @@ mod treemap;
 pub use area::{Layer, Sample, StackedArea};
 pub use bars::{
     BarFrame, BarPiece, BarRow, BarsState, Ghost, Scale, StackedBars, Then, bar_frame, draw_bar,
+    fade,
 };
 pub use graph::{BrailleGraph, Meter};
 pub use kinds::KindsChart;

@@ -44,12 +44,9 @@ impl KindsChart<'_> {
                         .find(|s| s.name == segment.name)
                         .map_or(0, |s| s.value);
                     let sign = if value > old { '+' } else { '-' };
-                    (value != old).then(|| {
-                        (
-                            format!("{sign}{}", (self.format)(value.abs_diff(old))),
-                            value > old,
-                        )
-                    })
+                    let moved = (self.format)(value.abs_diff(old));
+                    // A change too small for the format to show is no change.
+                    (moved != (self.format)(0)).then(|| (format!("{sign}{moved}"), value > old))
                 });
                 LegendEntry {
                     name: segment.name.clone(),
