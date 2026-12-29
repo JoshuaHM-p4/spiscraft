@@ -207,8 +207,9 @@ fn layout<'a>(
         .collect()
 }
 
-/// Draws `frame` on every row of `area`, with segment names on the middle row.
-pub(super) fn draw_bar(buf: &mut Buffer, frame: &BarFrame, area: Rect, style: &ChartStyle) {
+/// Draws `frame` on every row of `area`, with segment names on the middle row when `names`
+/// is true and a segment has room for its name.
+pub fn draw_bar(buf: &mut Buffer, frame: &BarFrame, area: Rect, style: &ChartStyle, names: bool) {
     let rows = area.top()..area.bottom();
     for y in rows.clone() {
         for x in area.left()..area.right() {
@@ -251,7 +252,7 @@ pub(super) fn draw_bar(buf: &mut Buffer, frame: &BarFrame, area: Rect, style: &C
         let first = start.div_ceil(8);
         let room = (end / 8).saturating_sub(first);
         start = end;
-        if text_width(piece.name) + 2 <= room as u16 {
+        if names && text_width(piece.name) + 2 <= room as u16 {
             let style = Style::new().fg(contrast(piece.color)).bg(piece.color);
             put(
                 buf,
@@ -440,7 +441,7 @@ impl StackedBars<'_> {
         }
 
         if lines.height > 1 {
-            draw_bar(buf, &frame, Rect::new(x, y + 1, width, 1), style);
+            draw_bar(buf, &frame, Rect::new(x, y + 1, width, 1), style, true);
         }
         if let (Some(then), true) = (then, lines.height > 2) {
             let caption = Style::new().fg(style.inactive);

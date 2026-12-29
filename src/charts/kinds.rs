@@ -84,7 +84,7 @@ impl Widget for KindsChart<'_> {
             &self.style,
         );
         let bar = Rect::new(area.x, area.y, area.width, BAR_HEIGHT.min(area.height));
-        draw_bar(buf, &frame, bar, &self.style);
+        draw_bar(buf, &frame, bar, &self.style, true);
         let below = area.height.saturating_sub(BAR_HEIGHT + 1);
         if below > 0 {
             let entries = self.legend();

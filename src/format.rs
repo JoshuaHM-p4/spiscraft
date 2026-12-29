@@ -1,4 +1,38 @@
+use chrono::DateTime;
+
 use crate::model::{GIB, MIB};
+
+const DAY: i64 = 86_400;
+
+/// A modification time as `ls -l` writes it, in the local time `utc_offset` seconds from UTC:
+/// `Dec 29 13:32` within the last 12 months, `Oct 11  2025` when older or in the future, and
+/// empty for 0, which means unknown.
+pub fn modified(at: i64, now: i64, utc_offset: i32) -> String {
+    if at == 0 {
+        return String::new();
+    }
+    let recent = (0..365 * DAY).contains(&(now - at)) || (0..DAY).contains(&(at - now));
+    local(
+        at,
+        utc_offset,
+        if recent { "%b %e %H:%M" } else { "%b %e  %Y" },
+    )
+}
+
+/// A timestamp as `Dec 29 13:32:10` in the local time `utc_offset` seconds from UTC.
+pub fn local_time(at: i64, utc_offset: i32) -> String {
+    local(at, utc_offset, "%b %e %H:%M:%S")
+}
+
+/// A day as `Dec 29` in the local time `utc_offset` seconds from UTC.
+pub fn local_day(at: i64, utc_offset: i32) -> String {
+    local(at, utc_offset, "%b %e")
+}
+
+fn local(at: i64, utc_offset: i32, pattern: &str) -> String {
+    DateTime::from_timestamp(at.saturating_add(i64::from(utc_offset)), 0)
+        .map_or_else(String::new, |t| t.naive_utc().format(pattern).to_string())
+}
 
 /// MiB below 1 GiB, GiB above.
 pub fn size(bytes: u64) -> String {

@@ -198,3 +198,214 @@ fn gg_goes_to_the_top_and_quit_leaves() {
     assert_eq!(h.press(&["q"]), Some(Effect::Quit { save_error: None }));
     assert!(!h.config_path.exists());
 }
+
+fn worktree(name: &str, main: &str, branch: &str, mib: u64) -> Project {
+    Project {
+        worktree_of: Some(main.to_owned()),
+        branch: Some(branch.to_owned()),
+        ..project(name, &[("", Kind::Other, mib)])
+    }
+}
+
+fn worktree_snapshot() -> Vec<Snapshot> {
+    let mut repo = project("repo", &[("target", Kind::RustTarget, 500)]);
+    repo.worktrees.push(spiscraft::model::Worktree {
+        path: ".worktrees/spike".to_owned(),
+        main_repo: "/work/repo".to_owned(),
+        branch: Some("spike".to_owned()),
+        bytes: 5 * MIB,
+    });
+    vec![snapshot(
+        NOW - HOUR,
+        vec![
+            repo,
+            worktree("repo-feat", "/work/repo", "feat-x", 50),
+            worktree("loner", "/elsewhere/upstream", "fix-y", 400),
+            project("plain", &[("", Kind::Other, 300)]),
+        ],
+    )]
+}
+
+/// The screen line holding `text`, and its index.
+fn find(lines: &[String], text: &str) -> (usize, String) {
+    lines
+        .iter()
+        .enumerate()
+        .find(|(_, l)| l.contains(text))
+        .map(|(i, l)| (i, l.clone()))
+        .unwrap_or_else(|| panic!("no line with {text:?} in\n{}", lines.join("\n")))
+}
+
+#[test]
+fn worktrees_hang_under_their_main_repository_in_both_list_modes() {
+    let mut h = harness(worktree_snapshot(), Config::default());
+    for mode in ["flat", "tree"] {
+        let lines = h.screen(160, 45);
+        let (repo, _) = find(&lines, "repo ");
+        let (feat, feat_line) = find(&lines, "⎇ feat-x");
+        let (spike, spike_line) = find(&lines, "⎇ spike");
+        assert_eq!((feat, spike), (repo + 1, repo + 2), "{mode}");
+        assert!(feat_line.contains(" ├─"), "{mode}: {feat_line}");
+        assert!(
+            feat_line.contains("⎇ feat-x repo-feat"),
+            "{mode}: {feat_line}"
+        );
+        assert!(
+            spike_line.contains("└─⎇ spike .worktrees/spike"),
+            "{mode}: {spike_line}"
+        );
+        let (_, loner) = find(&lines, "loner");
+        assert!(
+            loner.contains("loner ⎇ fix-y of upstream"),
+            "{mode}: {loner}"
+        );
+        assert!(!loner.contains('─'), "{mode}: {loner}");
+        h.press(&["e"]);
+    }
+}
+
+#[test]
+fn in_and_out_without_the_tree() {
+    let mut h = harness(three_projects(), Config::default());
+    h.press(&["l"]);
+    assert!(h.selected().starts_with("node_modules"), "{}", h.selected());
+    h.press(&["backspace"]);
+    assert!(h.selected().starts_with("alpha"), "{}", h.selected());
+    h.press(&["j", "l"]);
+    assert!(h.selected().starts_with("target"), "{}", h.selected());
+    h.press(&["h"]);
+    assert!(h.selected().starts_with("beta"), "{}", h.selected());
+}
+
+#[test]
+fn in_and_out_with_the_tree() {
+    let mut h = harness(three_projects(), Config::default());
+    h.press(&["e"]);
+    assert!(h.selected().starts_with("[+]alpha"), "{}", h.selected());
+    h.press(&["l"]);
+    assert!(h.selected().starts_with("[-]alpha"), "{}", h.selected());
+    h.press(&["l"]);
+    assert!(
+        h.selected().starts_with("└─node_modules"),
+        "{}",
+        h.selected()
+    );
+    h.press(&["h"]);
+    assert!(h.selected().starts_with("[-]alpha"), "{}", h.selected());
+    h.press(&["backspace"]);
+    assert!(h.selected().starts_with("[+]alpha"), "{}", h.selected());
+    h.press(&["j"]);
+    assert!(h.selected().starts_with("[+]beta"), "{}", h.selected());
+}
+
+/// The project names in the order the list shows them.
+fn order(h: &mut Harness, names: &[&str]) -> Vec<String> {
+    let lines = h.screen(160, 45);
+    let mut found: Vec<(usize, String)> = names
+        .iter()
+        .map(|n| (find(&lines, &format!("│{n} ")).0, (*n).to_owned()))
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, n)| n).collect()
+}
+
+#[test]
+fn every_sort_order_and_its_reverse() {
+    let mut old = snapshot(
+        NOW - 2 * 86_400,
+        vec![
+            project("big", &[("", Kind::Other, 900)]),
+            project("grower", &[("", Kind::Other, 100)]),
+            project("fresh", &[("", Kind::Other, 300)]),
+        ],
+    );
+    old.projects
+        .push(project("aardvark", &[("", Kind::Other, 200)]));
+    let mut now = snapshot(
+        NOW - HOUR,
+        vec![
+            project("big", &[("", Kind::Other, 900)]),
+            project("grower", &[("", Kind::Other, 600)]),
+            project("fresh", &[("", Kind::Other, 300)]),
+            project("aardvark", &[("", Kind::Other, 210)]),
+        ],
+    );
+    now.projects[2].items[0].modified = NOW - 60;
+    now.projects[0].items[0].modified = NOW - 30 * 86_400;
+    let mut h = harness(vec![old, now], Config::default());
+    let names = ["big", "grower", "fresh", "aardvark"];
+    assert_eq!(
+        order(&mut h, &names),
+        ["big", "grower", "fresh", "aardvark"]
+    );
+    h.press(&["s"]);
+    assert_eq!(
+        order(&mut h, &names),
+        ["grower", "aardvark", "big", "fresh"]
+    );
+    h.press(&["s"]);
+    assert_eq!(
+        order(&mut h, &names),
+        ["fresh", "aardvark", "grower", "big"]
+    );
+    h.press(&["s"]);
+    assert_eq!(
+        order(&mut h, &names),
+        ["aardvark", "big", "fresh", "grower"]
+    );
+    h.press(&["S"]);
+    assert_eq!(
+        order(&mut h, &names),
+        ["grower", "fresh", "big", "aardvark"]
+    );
+    h.press(&["s"]);
+    assert_eq!(
+        order(&mut h, &names),
+        ["aardvark", "fresh", "grower", "big"]
+    );
+}
+
+#[test]
+fn columns_sit_close_to_the_longest_name_and_names_stop_at_the_cap() {
+    let longest = "a-rather-long-project-name";
+    let mut h = harness(
+        vec![snapshot(
+            NOW - HOUR,
+            vec![
+                project(longest, &[("", Kind::Other, 4000)]),
+                project("x", &[("", Kind::Other, 10)]),
+            ],
+        )],
+        Config::default(),
+    );
+    let lines = h.screen(200, 45);
+    let (_, line) = find(&lines, longest);
+    let cells: Vec<char> = line.chars().collect();
+    let text: String = cells.iter().collect();
+    let name_start = text.chars().position(|c| c == 'a').unwrap();
+    let name_end = name_start + longest.len();
+    let size_start = (name_end..cells.len()).find(|&x| cells[x] != ' ').unwrap();
+    assert_eq!(size_start - name_end, 2, "{line}");
+    let size: String = cells[size_start..size_start + 8].iter().collect();
+    assert_eq!(size, "3.91 GiB");
+
+    let huge = "n".repeat(60);
+    let mut h = harness(
+        vec![snapshot(
+            NOW - HOUR,
+            vec![project(&huge, &[("", Kind::Other, 4000)])],
+        )],
+        Config::default(),
+    );
+    let lines = h.screen(200, 45);
+    let (_, line) = find(&lines, "nnnn");
+    let start = line.chars().position(|c| c == 'n').unwrap();
+    let cut = format!("{}…  3.91 GiB", "n".repeat(33));
+    assert_eq!(
+        line.chars()
+            .skip(start)
+            .take(cut.chars().count())
+            .collect::<String>(),
+        cut
+    );
+}

@@ -10,7 +10,9 @@ mod legend;
 mod treemap;
 
 pub use area::{Layer, Sample, StackedArea};
-pub use bars::{BarFrame, BarPiece, BarRow, BarsState, Ghost, Scale, StackedBars, Then, bar_frame};
+pub use bars::{
+    BarFrame, BarPiece, BarRow, BarsState, Ghost, Scale, StackedBars, Then, bar_frame, draw_bar,
+};
 pub use graph::{BrailleGraph, Meter};
 pub use kinds::KindsChart;
 pub use legend::{Legend, LegendEntry, LegendForm};
