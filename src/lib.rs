@@ -8,3 +8,4 @@ pub mod model;
 pub mod scan;
 pub mod setup;
 pub mod theme;
+pub mod tui;

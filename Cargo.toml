@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 # Already in the tree through crossterm; only the `fs` feature (statvfs) is added.

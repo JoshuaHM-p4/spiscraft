@@ -14,8 +14,7 @@ use spiscraft::model::{Project, Snapshot, unix_now};
 use spiscraft::scan::{AgentSpec, Progress, resolve_root, scan};
 use spiscraft::setup::{ask_root, resolve_dir};
 use spiscraft::theme;
-
-mod tui;
+use spiscraft::tui;
 
 const SIZE_NOTE: &str = "Sizes are listed file sizes in MiB and GiB, counted like `du`. \
 On btrfs with compression they can be larger than the space the files take on disk.";
@@ -29,6 +28,10 @@ struct Cli {
     /// Folder whose subdirectories are the projects, instead of the one in the config file
     #[arg(long, global = true, value_name = "DIR")]
     root: Option<PathBuf>,
+    /// Config file to read and save, instead of $XDG_CONFIG_HOME/spiscraft/config.toml.
+    /// User themes are read from `themes/` next to it.
+    #[arg(long, global = true, value_name = "FILE")]
+    config: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -75,7 +78,11 @@ fn is_broken_pipe(err: &anyhow::Error) -> bool {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let config_path = config::default_path()?;
+    let config_path = match &cli.config {
+        Some(path) => path.clone(),
+        None => config::default_path()?,
+    };
+    let config_dir = config_path.parent().unwrap_or(Path::new(".")).to_path_buf();
     let (config, warnings) = Config::load(&config_path);
     let home = home_dir()?;
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
@@ -101,12 +108,11 @@ fn run(cli: Cli) -> Result<()> {
             .agents
             .then(|| agents::specs(&home, &config.custom_agents))
     };
-    let warn_settings = || -> Result<()> {
+    let warn_settings = || {
         warn_all(&warnings);
         let colorterm = std::env::var("COLORTERM").ok();
         let name = theme::effective_name(&config.theme, colorterm.as_deref());
-        warn_all(&theme::load(name, &config::dir()?).1);
-        Ok(())
+        warn_all(&theme::load(name, &config_dir).1);
     };
     let history_path = history::default_path()?;
     match &cli.command {
@@ -119,14 +125,21 @@ fn run(cli: Cli) -> Result<()> {
             };
             save_root(config.clone(), &config_path, &root)
         }
-        None => tui::run(project_root()?, history_path, agents()),
+        None => tui::run(tui::Start {
+            root: project_root()?,
+            history_path,
+            config: config.clone(),
+            config_path: config_path.clone(),
+            warnings: warnings.clone(),
+            home: home.clone(),
+        }),
         Some(Command::Scan { quiet }) => {
-            warn_settings()?;
+            warn_settings();
             let root = project_root()?;
             scan_command(&root, agents().as_deref(), &history_path, *quiet)
         }
         Some(Command::Diff { since }) => {
-            warn_settings()?;
+            warn_settings();
             diff_command(&project_root()?, &history_path, *since)
         }
     }
