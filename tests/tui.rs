@@ -7,7 +7,7 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::Color;
-use spiscraft::config::{Config, GraphSymbol};
+use spiscraft::config::{Chart, Config, GraphSymbol};
 use spiscraft::model::{Item, Kind, MIB, Project, SNAPSHOT_VERSION, Snapshot};
 use spiscraft::theme::{self, Theme};
 use spiscraft::tui::{App, Effect, Setup};
@@ -475,7 +475,7 @@ fn chart_title(h: &mut Harness) -> String {
 fn chart_keys_cycle_the_charts_and_the_title_follows_the_cursor_in() {
     let mut h = harness(three_projects(), Config::default());
     assert_eq!(chart_title(&mut h), "chart · bars · all projects");
-    for chart in ["kinds", "timeline", "treemap", "bars"] {
+    for chart in ["growth", "kinds", "age", "timeline", "treemap", "bars"] {
         h.press(&["v"]);
         assert_eq!(
             chart_title(&mut h),
@@ -861,4 +861,160 @@ fn escape_closes_help_and_cancels_the_directory_field_and_a_key_capture() {
     );
     h.press(&["esc"]);
     assert!(!menu_open(&mut h));
+}
+
+fn showing(chart: Chart) -> Config {
+    Config {
+        chart,
+        animations: false,
+        ..Config::default()
+    }
+}
+
+/// The text of the chart panel's lines, between its borders, from its title down.
+fn chart_lines(h: &mut Harness) -> Vec<String> {
+    let lines = h.screen(160, 45);
+    let (top, _) = find(&lines, "┐chart");
+    lines[top + 1..]
+        .iter()
+        .take_while(|l| !l.starts_with('╰'))
+        .map(|l| {
+            l.split('│')
+                .nth(1)
+                .unwrap_or_default()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The text the chart draws in the selection colour.
+fn chart_selected(h: &mut Harness) -> String {
+    let buf = h.buffer(160, 45);
+    let selected_bg = default_theme().selected_bg;
+    (0..45)
+        .map(|y| {
+            (1..71)
+                .filter(|&x| buf[(x, y)].bg == selected_bg)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+fn changed() -> Harness {
+    let still = showing(Chart::Growth);
+    harness(
+        vec![
+            snapshot(
+                NOW - 2 * DAY,
+                vec![
+                    project("alpha", &[("node_modules", Kind::NodeModules, 100)]),
+                    project(
+                        "beta",
+                        &[("target", Kind::RustTarget, 300), (".git", Kind::Git, 10)],
+                    ),
+                    project("gone", &[("", Kind::Other, 40)]),
+                ],
+            ),
+            snapshot(
+                NOW - HOUR,
+                vec![
+                    project("alpha", &[("node_modules", Kind::NodeModules, 400)]),
+                    project(
+                        "beta",
+                        &[("target", Kind::RustTarget, 100), (".git", Kind::Git, 30)],
+                    ),
+                    project("fresh", &[("", Kind::Other, 60)]),
+                ],
+            ),
+        ],
+        still,
+    )
+}
+
+#[test]
+fn the_growth_chart_ranks_what_moved_with_its_totals_in_the_border() {
+    let mut h = changed();
+    let lines = h.screen(160, 45);
+    let (_, title) = find(&lines, "┐chart");
+    assert!(title.contains("┐+360.0 MiB -220.0 MiB┌"), "{title}");
+    let chart = chart_lines(&mut h);
+    let names: Vec<String> = chart
+        .iter()
+        .filter(|l| l.contains(" MiB"))
+        .map(|l| l.split_whitespace().next().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["alpha", "beta", "fresh", "gone"]);
+    let beta = &chart[2];
+    assert!(beta.ends_with("-180.0 MiB 130.0 MiB"), "{beta}");
+    let alpha = chart_selected(&mut h);
+    assert!(
+        alpha.starts_with("alpha ") && alpha.ends_with(" +300.0 MiB 400.0 MiB"),
+        "{alpha}"
+    );
+    h.press(&["j"]);
+    assert!(
+        chart_selected(&mut h).starts_with("beta"),
+        "{}",
+        chart_selected(&mut h)
+    );
+}
+
+#[test]
+fn the_growth_chart_says_when_nothing_moved_or_there_is_nothing_to_compare() {
+    let mut h = harness(three_projects(), showing(Chart::Growth));
+    let chart = chart_lines(&mut h).join("\n");
+    assert!(
+        chart.contains("growth needs a second snapshot to compare with"),
+        "{chart}"
+    );
+
+    let mut same = three_projects();
+    same.insert(0, snapshot(NOW - 2 * DAY, same[0].projects.clone()));
+    let mut h = harness(same, showing(Chart::Growth));
+    let chart = chart_lines(&mut h).join("\n");
+    assert!(
+        chart.contains("nothing moved by 1 MiB or more since 1 day (Dec 27 16:00:00)"),
+        "{chart}"
+    );
+}
+
+#[test]
+fn the_age_chart_buckets_the_bytes_and_selects_the_cursors_bucket() {
+    let mut h = harness(
+        vec![snapshot(
+            NOW - HOUR,
+            vec![
+                dated("fresh", &[("src", 300, NOW - HOUR)]),
+                dated("stale", &[("src", 200, NOW - 100 * DAY)]),
+            ],
+        )],
+        showing(Chart::Age),
+    );
+    let chart = chart_lines(&mut h);
+    let bucket = |name: &str| {
+        chart
+            .iter()
+            .find(|l| l.starts_with(name))
+            .unwrap_or_else(|| panic!("no {name} in\n{}", chart.join("\n")))
+            .clone()
+    };
+    assert!(bucket("under a week").ends_with("300.0 MiB · 0.0 MiB rebuildable"));
+    assert!(bucket("3 to 12 months").ends_with("200.0 MiB · 0.0 MiB rebuildable"));
+    assert!(bucket("over a year").ends_with("0.0 MiB · 0.0 MiB rebuildable"));
+    assert!(!chart.iter().any(|l| l.starts_with("unknown")));
+    assert!(
+        chart
+            .iter()
+            .any(|l| l == "200.0 MiB untouched for 90 days or more, 0.0 MiB of it rebuildable"),
+        "{}",
+        chart.join("\n")
+    );
+    assert!(chart_selected(&mut h).starts_with("under a week"));
+    h.press(&["j"]);
+    assert!(chart_selected(&mut h).starts_with("3 to 12 months"));
 }

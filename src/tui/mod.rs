@@ -4,7 +4,7 @@
 mod app;
 pub mod keys;
 pub mod list;
-mod plot;
+pub mod plot;
 mod table;
 mod wordmark;
 

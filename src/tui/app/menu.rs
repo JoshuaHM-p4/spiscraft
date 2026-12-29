@@ -170,6 +170,17 @@ pub(super) struct Help {
     scroll: u16,
 }
 
+fn chart_description(chart: Chart) -> &'static str {
+    match chart {
+        Chart::Bars => "the size of each entry by kind, with its baseline when it moved",
+        Chart::Growth => "what grew or shrank most since the baseline, by kind",
+        Chart::Kinds => "the kinds that take the space",
+        Chart::Age => "the bytes by how long since they were modified, and what is rebuildable",
+        Chart::Timeline => "the bytes of each kind over every snapshot",
+        Chart::Treemap => "each entry as a tile sized by its bytes",
+    }
+}
+
 fn on_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
@@ -686,6 +697,14 @@ impl App {
             lines.push(Line::from(vec![
                 Span::styled(format!("  {keys:<22}"), hot),
                 Span::styled(info.description, main),
+            ]));
+        }
+        lines.push(Line::raw(""));
+        lines.push(Line::styled("Charts", heading));
+        for &chart in Chart::ALL {
+            lines.push(Line::from(vec![
+                Span::styled(format!("  {:<22}", chart.key()), hot),
+                Span::styled(chart_description(chart), main),
             ]));
         }
         lines.push(Line::raw(""));

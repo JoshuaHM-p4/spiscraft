@@ -49,7 +49,14 @@ keyed! {
 
 keyed! {
     /// What the chart panel draws.
-    Chart { Bars = "bars", Kinds = "kinds", Timeline = "timeline", Treemap = "treemap" }
+    Chart {
+        Bars = "bars",
+        Growth = "growth",
+        Kinds = "kinds",
+        Age = "age",
+        Timeline = "timeline",
+        Treemap = "treemap",
+    }
 }
 
 keyed! {

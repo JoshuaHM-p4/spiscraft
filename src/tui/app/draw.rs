@@ -9,11 +9,11 @@ use ratatui::widgets::{Paragraph, Widget, Wrap};
 
 use super::{App, Overlay, ScanState};
 use crate::charts::{
-    ChartStyle, Graph, KindsChart, Legend, LegendForm, Meter, Scale, StackedArea, StackedBars,
-    Symbol, Treemap, bar_frame, draw_bar,
+    ChartStyle, DivergingBars, Graph, KindsChart, Legend, LegendForm, Meter, Scale, StackedArea,
+    StackedBars, Symbol, Treemap, bar_frame, draw_bar,
 };
 use crate::config::{self, Baseline, Chart, GraphSymbol, Panel};
-use crate::format::{age, delta, local_day, size};
+use crate::format::{age, delta, local_day, local_time, size};
 use crate::model::{GIB, MIB, Project, Snapshot};
 use crate::theme::Theme;
 use crate::tui::keys::Action;
@@ -506,6 +506,13 @@ impl App {
             Scope::Entry(name) => name.to_owned(),
         };
         let chart = self.config.chart;
+        let base = self.baseline();
+        let growth = match (chart, self.current(), base) {
+            (Chart::Growth, Some(current), Some(base)) => {
+                plot::growth(current, base, self.source, scope, &self.theme)
+            }
+            _ => None,
+        };
         let mut panel = PanelBox::new(self.theme.chart_box);
         let mut title = self.hot("chart", Action::Chart, true);
         title.push(self.plain(format!(" · {} · {what}", chart.key()), true));
@@ -513,6 +520,9 @@ impl App {
         if chart == Chart::Bars && scope == Scope::All {
             let scale = format!("scale {}", self.config.scale.key());
             panel.top_right.push(self.hot(&scale, Action::Scale, true));
+        }
+        if let Some(growth) = growth.as_ref().filter(|g| !g.bars.is_empty()) {
+            panel.top_right.push(self.growth_totals(growth));
         }
         let inner = panel.draw(buf, area);
         let Some(current) = self.current() else {
@@ -574,7 +584,6 @@ impl App {
             _ => None,
         };
         let selected_name = top_entry(&rows, cursor);
-        let base = self.baseline();
         let offset = self.utc_offset;
         let progress = self.progress();
         match (chart, scope) {
@@ -604,6 +613,80 @@ impl App {
                 let mut state = self.bars;
                 state.selected = selected;
                 ratatui::widgets::StatefulWidget::render(widget, body, buf, &mut state);
+                self.bars = state;
+            }
+            (Chart::Growth, _) => {
+                let growth = match (base, growth) {
+                    (_, Some(growth)) if !growth.bars.is_empty() => growth,
+                    (None, _) => {
+                        let text = "growth needs a second snapshot to compare with";
+                        return self.chart_note(buf, body, text.to_owned());
+                    }
+                    (Some(_), None) => {
+                        let text = "the baseline did not measure agents";
+                        return self.chart_note(buf, body, text.to_owned());
+                    }
+                    (Some(base), Some(_)) => {
+                        let text = format!(
+                            "nothing moved by 1 MiB or more since {} ({})",
+                            self.baseline_label(),
+                            local_time(base.taken_at, offset)
+                        );
+                        return self.chart_note(buf, body, text);
+                    }
+                };
+                let key = match scope {
+                    Scope::All => under_cursor.map(RowId::entry),
+                    Scope::Entry(_) => selected_path,
+                };
+                let mut state = self.bars;
+                state.selected = key.and_then(|k| growth.keys.iter().position(|g| g == k));
+                let widget = DivergingBars {
+                    rows: &growth.bars,
+                    style,
+                };
+                ratatui::widgets::StatefulWidget::render(widget, body, buf, &mut state);
+                self.bars = state;
+            }
+            (Chart::Age, _) => {
+                let now = self.now;
+                let ages = plot::ages(current, source, scope, now, theme);
+                let at = rows.get(cursor).map(|r| plot::Age::of(r.modified, now));
+                let bars_height = 2 * ages.bars.len() as u16;
+                let (bars_area, stale_area) = if body.height >= bars_height + 2 {
+                    let [bars, _, stale] = Layout::vertical([
+                        Constraint::Length(bars_height),
+                        Constraint::Length(1),
+                        Constraint::Fill(1),
+                    ])
+                    .areas(body);
+                    (bars, Some(stale))
+                } else {
+                    (body, None)
+                };
+                if let Some(area) = stale_area {
+                    let dim = Style::new().fg(theme.inactive_fg);
+                    let main = Style::new().fg(theme.main_fg);
+                    let line = Line::from(vec![
+                        Span::styled(size(ages.stale), main),
+                        Span::styled(" untouched for 90 days or more, ", dim),
+                        Span::styled(size(ages.stale_rebuildable), main),
+                        Span::styled(" of it rebuildable", dim),
+                    ]);
+                    Paragraph::new(line)
+                        .wrap(Wrap { trim: true })
+                        .render(area, buf);
+                }
+                let widget = StackedBars {
+                    rows: &ages.bars,
+                    scale: Scale::Shared,
+                    progress: 1.0,
+                    names: self.config.bar_names,
+                    style,
+                };
+                let mut state = self.bars;
+                state.selected = at.and_then(|a| ages.buckets.iter().position(|b| b.age == a));
+                ratatui::widgets::StatefulWidget::render(widget, bars_area, buf, &mut state);
                 self.bars = state;
             }
             (Chart::Kinds, _) => {
@@ -652,6 +735,34 @@ impl App {
                 .render(body, buf);
             }
         }
+    }
+
+    /// `+3.20 GiB -1.10 GiB` in the grow and shrink colours, leaving out a side that has
+    /// nothing.
+    fn growth_totals(&self, growth: &plot::Growth) -> Vec<Span<'static>> {
+        let t = &self.theme;
+        let mut spans = Vec::new();
+        for (bytes, color) in [
+            (growth.grown as i64, t.grow),
+            (-(growth.shrunk as i64), t.shrink),
+        ] {
+            if bytes == 0 {
+                continue;
+            }
+            if !spans.is_empty() {
+                spans.push(self.plain(" ", false));
+            }
+            spans.push(Span::styled(delta(bytes), Style::new().fg(color)));
+        }
+        spans
+    }
+
+    /// A line of dim text in place of a chart.
+    fn chart_note(&self, buf: &mut Buffer, area: Rect, text: String) {
+        Paragraph::new(text)
+            .style(Style::new().fg(self.theme.inactive_fg))
+            .wrap(Wrap { trim: true })
+            .render(area, buf);
     }
 
     fn draw_agents(&self, buf: &mut Buffer, area: Rect) {

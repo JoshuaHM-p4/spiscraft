@@ -1,6 +1,8 @@
 //! Chart inputs, built by pure functions from snapshots, the list's order and a theme.
 
-use crate::charts::{BarRow, Layer, LegendEntry, Sample, Segment, Then, TreemapNode};
+use std::collections::BTreeMap;
+
+use crate::charts::{BarRow, DivergingRow, Layer, LegendEntry, Sample, Segment, Then, TreemapNode};
 use crate::format::{delta, local_time, size};
 use crate::model::{Item, Kind, MIB, Project, Snapshot};
 use crate::theme::Theme;
@@ -302,4 +304,233 @@ pub fn item_tiles(
             })
         })
         .collect()
+}
+
+/// What changed since the baseline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Growth {
+    /// The entry's name, or the item's path when the scope is one entry, of each bar.
+    pub keys: Vec<String>,
+    /// Every entry or item that moved by at least 1 MiB, the largest change first.
+    pub bars: Vec<DivergingRow>,
+    /// The changes of everything in scope that grew, summed.
+    pub grown: u64,
+    /// The changes of everything in scope that shrank, summed.
+    pub shrunk: u64,
+}
+
+/// Bytes per kind of each entry of `source`, or of each item of the one entry in `scope`,
+/// by name or path.
+fn parts<'a>(
+    snapshot: &'a Snapshot,
+    source: Source,
+    scope: Scope,
+) -> Vec<(&'a str, [u64; Kind::ALL.len()])> {
+    match scope {
+        Scope::All => group(snapshot, source)
+            .iter()
+            .map(|p| (p.name.as_str(), by_kind([p])))
+            .collect(),
+        Scope::Entry(name) => find(snapshot, source, name)
+            .map_or(&[][..], |p| &p.items[..])
+            .iter()
+            .map(|item| {
+                let mut bytes = [0; Kind::ALL.len()];
+                bytes[item.kind as usize] = item.bytes;
+                (item.path.as_str(), bytes)
+            })
+            .collect(),
+    }
+}
+
+/// The entries in `scope`, or the items of the one entry in it, that moved by at least
+/// 1 MiB between `base` and `current`, new and removed ones included, ranked by how much they
+/// moved. Each row stacks the kinds that grew on one side and the kinds that shrank on the
+/// other. `None` when one of the snapshots did not measure the agents `source` asks for.
+pub fn growth(
+    current: &Snapshot,
+    base: &Snapshot,
+    source: Source,
+    scope: Scope,
+    theme: &Theme,
+) -> Option<Growth> {
+    if source == Source::Agents && (current.agents.is_none() || base.agents.is_none()) {
+        return None;
+    }
+    type Bytes = [u64; Kind::ALL.len()];
+    let mut pairs: BTreeMap<&str, (Option<Bytes>, Option<Bytes>)> = BTreeMap::new();
+    for (key, bytes) in parts(base, source, scope) {
+        pairs.entry(key).or_default().0 = Some(bytes);
+    }
+    for (key, bytes) in parts(current, source, scope) {
+        pairs.entry(key).or_default().1 = Some(bytes);
+    }
+    let (mut grown, mut shrunk) = (0, 0);
+    let mut ranked: Vec<(u64, String, DivergingRow)> = Vec::new();
+    for (key, (then, now)) in pairs {
+        let (old, new) = (then.unwrap_or_default(), now.unwrap_or_default());
+        let change = new.iter().sum::<u64>() as i64 - old.iter().sum::<u64>() as i64;
+        if change > 0 {
+            grown += change.unsigned_abs();
+        } else {
+            shrunk += change.unsigned_abs();
+        }
+        if change.unsigned_abs() < MOVED {
+            continue;
+        }
+        let side = |more: &Bytes, less: &Bytes| {
+            let moved: Bytes = std::array::from_fn(|k| more[k].saturating_sub(less[k]));
+            segments(&moved, theme)
+        };
+        let label = match scope {
+            Scope::All => key.to_owned(),
+            Scope::Entry(_) => item_label(key),
+        };
+        let bar = DivergingRow {
+            label,
+            delta_text: delta(change),
+            grew: change > 0,
+            value_text: value_text(now.map(|b| b.iter().sum())),
+            grown: side(&new, &old),
+            shrunk: side(&old, &new),
+        };
+        ranked.push((change.unsigned_abs(), key.to_owned(), bar));
+    }
+    // Stable, so equal changes stay in name order.
+    ranked.sort_by_key(|r| std::cmp::Reverse(r.0));
+    let (keys, bars) = ranked.into_iter().map(|(_, key, bar)| (key, bar)).unzip();
+    Some(Growth {
+        keys,
+        bars,
+        grown,
+        shrunk,
+    })
+}
+
+/// How long ago something was last modified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Age {
+    /// Under 7 days, or in the future.
+    Week,
+    /// 7 to under 30 days.
+    Month,
+    /// 30 to under 90 days.
+    Quarter,
+    /// 90 to under 365 days.
+    Year,
+    /// 365 days or more.
+    Older,
+    /// A modified time of 0.
+    Unknown,
+}
+
+impl Age {
+    pub const ALL: [Age; 6] = [
+        Age::Week,
+        Age::Month,
+        Age::Quarter,
+        Age::Year,
+        Age::Older,
+        Age::Unknown,
+    ];
+
+    /// The age of something last modified at `modified`, both in Unix seconds.
+    pub fn of(modified: i64, now: i64) -> Age {
+        const DAY: i64 = 86_400;
+        match now.saturating_sub(modified) {
+            _ if modified == 0 => Age::Unknown,
+            d if d < 7 * DAY => Age::Week,
+            d if d < 30 * DAY => Age::Month,
+            d if d < 90 * DAY => Age::Quarter,
+            d if d < 365 * DAY => Age::Year,
+            _ => Age::Older,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Age::Week => "under a week",
+            Age::Month => "a week to a month",
+            Age::Quarter => "1 to 3 months",
+            Age::Year => "3 to 12 months",
+            Age::Older => "over a year",
+            Age::Unknown => "unknown",
+        }
+    }
+
+    /// Untouched for 90 days or more.
+    fn stale(self) -> bool {
+        matches!(self, Age::Year | Age::Older)
+    }
+}
+
+/// The bytes of one age.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bucket {
+    pub age: Age,
+    pub total: u64,
+    /// The bytes of kinds a build or an install recreates.
+    pub rebuildable: u64,
+}
+
+/// The bytes in scope by how long since they were modified.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ages {
+    /// One bucket per age, newest first. The unknown age shows only when it has bytes.
+    pub buckets: Vec<Bucket>,
+    /// The bar of each bucket: its bytes per kind.
+    pub bars: Vec<BarRow>,
+    /// The bytes untouched for 90 days or more.
+    pub stale: u64,
+    /// The part of `stale` that is rebuildable.
+    pub stale_rebuildable: u64,
+}
+
+/// Every item in `scope` in a bucket by the time from its `modified` to `now`, with its
+/// bytes per kind.
+pub fn ages(current: &Snapshot, source: Source, scope: Scope, now: i64, theme: &Theme) -> Ages {
+    let mut bytes = [[0u64; Kind::ALL.len()]; Age::ALL.len()];
+    for item in scoped(current, source, scope)
+        .into_iter()
+        .flat_map(|p| &p.items)
+    {
+        bytes[Age::of(item.modified, now) as usize][item.kind as usize] += item.bytes;
+    }
+    let rebuildable = |b: &[u64; Kind::ALL.len()]| {
+        Kind::ALL
+            .iter()
+            .filter(|k| k.rebuildable())
+            .map(|&k| b[k as usize])
+            .sum::<u64>()
+    };
+    let mut ages = Ages {
+        buckets: Vec::new(),
+        bars: Vec::new(),
+        stale: 0,
+        stale_rebuildable: 0,
+    };
+    for age in Age::ALL {
+        let b = &bytes[age as usize];
+        let total: u64 = b.iter().sum();
+        let rebuild = rebuildable(b);
+        if age.stale() {
+            ages.stale += total;
+            ages.stale_rebuildable += rebuild;
+        }
+        if age == Age::Unknown && total == 0 {
+            continue;
+        }
+        ages.buckets.push(Bucket {
+            age,
+            total,
+            rebuildable: rebuild,
+        });
+        ages.bars.push(BarRow {
+            label: age.name().to_owned(),
+            value_text: format!("{} · {} rebuildable", size(total), size(rebuild)),
+            now: segments(b, theme),
+            then: None,
+        });
+    }
+    ages
 }
