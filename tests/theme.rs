@@ -38,6 +38,80 @@ fn built_in_themes_load_cleanly_with_a_colour_per_kind() {
     assert!(nord.main_bg.is_some());
 }
 
+/// The kinds an agent's bar is made of, `other` aside.
+const AGENT_KINDS: [Kind; 5] = [
+    Kind::OtherCache,
+    Kind::Sessions,
+    Kind::Runtime,
+    Kind::Plugins,
+    Kind::Logs,
+];
+
+/// HSL hue in degrees and saturation of an RGB colour.
+fn hue_and_saturation(color: Color) -> (f64, f64) {
+    let Color::Rgb(r, g, b) = color else {
+        panic!("{color:?} is not RGB");
+    };
+    let [r, g, b] = [r, g, b].map(|c| f64::from(c) / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let chroma = max - min;
+    let lightness = (max + min) / 2.0;
+    let saturation = if chroma == 0.0 {
+        0.0
+    } else {
+        chroma / (1.0 - (2.0 * lightness - 1.0).abs())
+    };
+    let hue = if chroma == 0.0 {
+        0.0
+    } else if max == r {
+        60.0 * ((g - b) / chroma).rem_euclid(6.0)
+    } else if max == g {
+        60.0 * ((b - r) / chroma + 2.0)
+    } else {
+        60.0 * ((r - g) / chroma + 4.0)
+    };
+    (hue, saturation)
+}
+
+#[test]
+fn agent_kinds_have_hues_far_apart_and_other_stays_grey() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in BUILTINS.into_iter().filter(|&n| n != "terminal") {
+        let (theme, _) = theme::load(name, dir.path());
+        for (i, &a) in AGENT_KINDS.iter().enumerate() {
+            for &b in &AGENT_KINDS[i + 1..] {
+                let (ha, _) = hue_and_saturation(theme.kind(a));
+                let (hb, _) = hue_and_saturation(theme.kind(b));
+                let apart = (ha - hb).abs().min(360.0 - (ha - hb).abs());
+                assert!(
+                    apart >= 50.0,
+                    "{name}: {a:?} and {b:?} are {apart:.0}° apart"
+                );
+            }
+        }
+        let (_, saturation) = hue_and_saturation(theme.kind(Kind::Other));
+        assert!(saturation < 0.15, "{name}: other is not grey");
+    }
+
+    // Sixteen colours give each agent kind its own family: one of the six hues, or white.
+    let (terminal, _) = theme::load("terminal", dir.path());
+    let family = |color: Color| match color {
+        Color::Red | Color::LightRed => "red",
+        Color::Green | Color::LightGreen => "green",
+        Color::Yellow | Color::LightYellow => "yellow",
+        Color::Blue | Color::LightBlue => "blue",
+        Color::Magenta | Color::LightMagenta => "magenta",
+        Color::Cyan | Color::LightCyan => "cyan",
+        Color::Gray | Color::White => "white",
+        other => panic!("terminal: {other:?} is not a colour an agent kind can use"),
+    };
+    let mut families: Vec<&str> = AGENT_KINDS.map(|k| family(terminal.kind(k))).to_vec();
+    families.sort_unstable();
+    families.dedup();
+    assert_eq!(families.len(), AGENT_KINDS.len(), "terminal: {families:?}");
+    assert_eq!(terminal.kind(Kind::Other), Color::DarkGray);
+}
+
 #[test]
 fn a_partial_user_theme_inherits_from_default_and_warns_about_bad_slots() {
     let dir = tempfile::tempdir().unwrap();
