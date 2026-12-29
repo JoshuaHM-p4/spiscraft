@@ -287,8 +287,8 @@ fn an_unchanged_scan_updates_last_seen_instead_of_adding() {
     let state = tempfile::tempdir().unwrap();
     let path = state.path().join("spiscraft/history.jsonl");
 
-    let first = scan(&root, &Progress::default()).unwrap();
-    let mut second = scan(&root, &Progress::default()).unwrap();
+    let first = scan(&root, None, &Progress::default()).unwrap();
+    let mut second = scan(&root, None, &Progress::default()).unwrap();
     second.taken_at = first.taken_at + 1800;
     second.last_seen_at = second.taken_at;
     second.fs_free = first.fs_free;
@@ -308,7 +308,7 @@ fn an_unchanged_scan_updates_last_seen_instead_of_adding() {
     assert_eq!(snaps[0].last_seen_at, second.taken_at);
 
     fs::write(tree.path().join("app/node_modules/y.js"), vec![1u8; 50_000]).unwrap();
-    let mut third = scan(&root, &Progress::default()).unwrap();
+    let mut third = scan(&root, None, &Progress::default()).unwrap();
     third.taken_at = second.taken_at + 1800;
     assert!(save(&path, third).unwrap().added);
     assert_eq!(load(&path).unwrap().snapshots.len(), 2);

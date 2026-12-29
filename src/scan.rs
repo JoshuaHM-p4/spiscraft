@@ -17,11 +17,25 @@ use crate::model::{
 /// Unclassified files at or above this size become their own item.
 pub const LARGE_FILE: u64 = 20 * MIB;
 
-/// Counts finished projects while a scan runs, for a progress display.
+/// A direct child of an agent root without a rule becomes its own item at or above this size.
+pub const AGENT_ITEM: u64 = MIB;
+
+/// Counts finished projects and agents while a scan runs, for a progress display.
 #[derive(Default)]
 pub struct Progress {
     pub total: AtomicUsize,
     pub done: AtomicUsize,
+}
+
+/// Where one AI agent keeps its files, and how paths below them map to kinds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentSpec {
+    pub name: String,
+    /// Directories or single files. Missing ones are skipped. A root inside another agent's root
+    /// belongs to its own agent only.
+    pub roots: Vec<PathBuf>,
+    /// A path at or below a root, and the kind of everything below it. The deepest rule wins.
+    pub rules: Vec<(PathBuf, Kind)>,
 }
 
 /// Canonicalizes `path` and checks that it is a directory.
@@ -32,8 +46,10 @@ pub fn resolve_root(path: &Path) -> Result<PathBuf> {
     Ok(root)
 }
 
-/// Walks every direct child directory of `root` as a project and sizes it like `du -x`.
-pub fn scan(root: &Path, progress: &Progress) -> Result<Snapshot> {
+/// Walks every direct child directory of `root` as a project, and the roots of each agent in
+/// `agents` as that agent, and sizes them like `du -x`. With `agents` as `None` the snapshot
+/// records that agents were not measured.
+pub fn scan(root: &Path, agents: Option<&[AgentSpec]>, progress: &Progress) -> Result<Snapshot> {
     let root_meta =
         fs::symlink_metadata(root).with_context(|| format!("cannot stat {}", root.display()))?;
     let entries = fs::read_dir(root).with_context(|| format!("cannot read {}", root.display()))?;
@@ -55,31 +71,89 @@ pub fn scan(root: &Path, progress: &Progress) -> Result<Snapshot> {
                 dir: entry.path(),
                 rel: String::new(),
                 bytes: meta.blocks() * 512,
-                parent_markers: 0,
-                owner: Owner::project(project),
+                modified: meta.mtime(),
+                dev: meta.dev(),
+                scope: Scope::Project { parent_markers: 0 },
+                owner: Owner::new(project),
             });
         } else {
             loose.push((entry.file_name(), meta));
         }
     }
 
-    let mut root_tally = Tally::default();
-    let owner = Owner::project(names.len());
+    let mut first_tally = Tally::default();
+    let owner = Owner::new(names.len());
     names.push(ROOT_FILES.to_owned());
-    let mut own = root_meta.blocks() * 512;
+    let mut own = (root_meta.blocks() * 512, root_meta.mtime());
     for (name, meta) in &loose {
-        own += file_bytes(&mut root_tally, &owner, "", name, meta);
+        match large_file(&owner, "", name, meta) {
+            Some(large) => first_tally.add_file(&large, meta),
+            None => first_tally.add_file_or_keep(&owner, meta, &mut own),
+        }
     }
-    root_tally.add(&owner, own);
+    first_tally.add(&owner, own.0, own.1);
 
-    progress.total.store(tasks.len(), Ordering::Relaxed);
-    progress.done.store(0, Ordering::Relaxed);
+    let first_agent = names.len();
+    let mut agent_walks = Vec::new();
+    let mut started = 0;
+    if let Some(specs) = agents {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        for (spec, roots) in specs.iter().zip(claim_roots(specs, &mut unreadable)) {
+            if roots.is_empty() {
+                continue;
+            }
+            let group = names.len();
+            names.push(spec.name.clone());
+            let walk = AgentWalk::new(spec, &roots, specs);
+            let mut dirs = 0;
+            for (path, meta) in roots {
+                let shown = shown(&path, home.as_deref());
+                let rule = walk.rules.get(&path).copied();
+                let mut owner = Owner::new(group);
+                if meta.is_dir() {
+                    if let Some(kind) = rule {
+                        owner.item = ItemRef::new(&shown, kind);
+                    }
+                    let special = walk.below(&path);
+                    tasks.push(Task {
+                        dir: path,
+                        rel: shown,
+                        bytes: meta.blocks() * 512,
+                        modified: meta.mtime(),
+                        dev: meta.dev(),
+                        scope: Scope::Agent {
+                            split: rule.is_none(),
+                            special,
+                        },
+                        owner,
+                    });
+                    dirs += 1;
+                } else {
+                    owner.item = ItemRef::new(&shown, rule.unwrap_or(Kind::Other));
+                    first_tally.add_file(&owner, &meta);
+                }
+            }
+            started += usize::from(dirs == 0);
+            agent_walks.push(walk);
+        }
+    }
+
+    let mut pending: Vec<AtomicUsize> = names.iter().map(|_| AtomicUsize::new(0)).collect();
+    for task in &tasks {
+        *pending[task.owner.group].get_mut() += 1;
+    }
+    let project_dirs = first_agent - 1;
+    progress
+        .total
+        .store(project_dirs + agent_walks.len(), Ordering::Relaxed);
+    progress.done.store(started, Ordering::Relaxed);
     let threads = thread::available_parallelism()
         .map_or(4, |n| n.get())
         .clamp(2, 8);
     let walker = Walker {
-        root_dev: root_meta.dev(),
-        pending: tasks.iter().map(|_| AtomicUsize::new(1)).collect(),
+        first_agent,
+        agents: agent_walks,
+        pending,
         queued: AtomicUsize::new(tasks.len()),
         queue: Mutex::new(Queue { tasks, busy: 0 }),
         ready: Condvar::new(),
@@ -94,10 +168,13 @@ pub fn scan(root: &Path, progress: &Progress) -> Result<Snapshot> {
             .map(|h| h.join().expect("scan worker panicked"))
             .collect::<Vec<_>>()
     });
-    tallies.push(root_tally);
+    tallies.push(first_tally);
 
     let mut projects = assemble(names, tallies);
+    let measured = projects.split_off(first_agent);
     projects.retain(|p| p.name != ROOT_FILES || !p.items.is_empty());
+    projects.sort_by(|a, b| a.name.cmp(&b.name));
+    let agents = agents.map(|_| measured.into_iter().filter(|a| a.total() > 0).collect());
 
     let fs = rustix::fs::statvfs(root).with_context(|| format!("statvfs {}", root.display()))?;
     let now = unix_now();
@@ -110,8 +187,74 @@ pub fn scan(root: &Path, progress: &Progress) -> Result<Snapshot> {
         fs_total: fs.f_blocks * fs.f_frsize,
         unreadable: walker.unreadable.into_inner(),
         projects,
-        agents: None,
+        agents,
     })
+}
+
+/// The existing roots of each agent, with their metadata. A root listed by an earlier agent
+/// belongs to that agent only.
+fn claim_roots(specs: &[AgentSpec], unreadable: &mut u64) -> Vec<Vec<(PathBuf, fs::Metadata)>> {
+    let mut claimed = HashSet::new();
+    specs
+        .iter()
+        .map(|spec| {
+            spec.roots
+                .iter()
+                .filter(|root| claimed.insert(root.as_path()))
+                .filter_map(|root| match fs::symlink_metadata(root) {
+                    Ok(meta) => Some((root.clone(), meta)),
+                    Err(err) => {
+                        count_failure(&err, unreadable);
+                        None
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// `~/rest` below `home`, else the path as it is.
+fn shown(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.to_string_lossy()),
+        None => path.to_string_lossy().into_owned(),
+    }
+}
+
+/// The rules of one agent and the paths its walk must stop at.
+struct AgentWalk {
+    rules: HashMap<PathBuf, Kind>,
+    /// Roots of other agents, or other roots of this one, that lie inside this agent's roots.
+    /// They are walked as their own root.
+    skip: HashSet<PathBuf>,
+}
+
+impl AgentWalk {
+    fn new(spec: &AgentSpec, roots: &[(PathBuf, fs::Metadata)], specs: &[AgentSpec]) -> Self {
+        let skip = specs
+            .iter()
+            .flat_map(|s| &s.roots)
+            .filter(|other| {
+                roots
+                    .iter()
+                    .any(|(root, _)| *other != root && other.starts_with(root))
+            })
+            .cloned()
+            .collect();
+        AgentWalk {
+            rules: spec.rules.iter().cloned().collect(),
+            skip,
+        }
+    }
+
+    /// True when a rule or a skipped root lies strictly below `dir`.
+    fn below(&self, dir: &Path) -> bool {
+        self.rules
+            .keys()
+            .chain(&self.skip)
+            .any(|p| p != dir && p.starts_with(dir))
+    }
 }
 
 // Marker files, as bits, that decide how a directory or its children are classified.
@@ -225,24 +368,44 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "srw",
 ];
 
-fn large_file_kind(name: &OsStr) -> Kind {
+/// The owner of a file in a project that is large enough to be its own item.
+fn large_file(owner: &Owner, rel: &str, name: &OsStr, meta: &fs::Metadata) -> Option<Owner> {
+    if !owner.unclassified() || meta.blocks() * 512 < LARGE_FILE {
+        return None;
+    }
     let ext = Path::new(name).extension().and_then(OsStr::to_str);
-    match ext {
+    let kind = match ext {
         Some(ext) if MEDIA_EXTENSIONS.iter().any(|m| m.eq_ignore_ascii_case(ext)) => Kind::Media,
         _ => Kind::LargeFile,
-    }
+    };
+    Some(Owner {
+        item: ItemRef::new(&join(rel, name), kind),
+        ..owner.clone()
+    })
 }
 
-/// Reads the tiny `.git` pointer file of a checkout. Returns the main repository when its
-/// `gitdir:` points at `<repo>/worktrees/<name>`, which is a linked worktree. A submodule
-/// points at `<repo>/modules/<name>` instead and yields `None`.
-fn linked_worktree(git_file: &Path) -> Option<String> {
+/// Reads at most 4 KiB of a small git file.
+fn read_small(path: &Path) -> Option<String> {
     let mut text = String::new();
-    fs::File::open(git_file)
+    fs::File::open(path)
         .ok()?
         .take(4096)
         .read_to_string(&mut text)
         .ok()?;
+    Some(text)
+}
+
+/// A linked worktree's main repository and checked-out branch.
+struct Linked {
+    main_repo: String,
+    branch: Option<String>,
+}
+
+/// Reads the tiny `.git` pointer file of a checkout. A linked worktree's `gitdir:` points at
+/// `<repo>/worktrees/<name>`, whose `HEAD` names the branch. A submodule points at
+/// `<repo>/modules/<name>` instead and yields `None`.
+fn linked_worktree(git_file: &Path) -> Option<Linked> {
+    let text = read_small(git_file)?;
     let gitdir = text
         .lines()
         .find_map(|l| l.strip_prefix("gitdir:"))?
@@ -254,30 +417,60 @@ fn linked_worktree(git_file: &Path) -> Option<String> {
     if main.ends_with("/modules") {
         return None;
     }
+    let checkout = git_file.parent()?;
+    let branch = read_small(&checkout.join(gitdir).join("HEAD")).and_then(|head| branch(&head));
     let main = main.strip_suffix("/.git").unwrap_or(main);
     let main = Path::new(main);
-    if main.is_absolute() {
-        return Some(main.to_string_lossy().into_owned());
-    }
-    let joined = git_file.parent()?.join(main);
-    Some(
+    let main_repo = if main.is_absolute() {
+        main.to_string_lossy().into_owned()
+    } else {
+        let joined = checkout.join(main);
         fs::canonicalize(&joined)
             .unwrap_or(joined)
             .to_string_lossy()
-            .into_owned(),
-    )
+            .into_owned()
+    };
+    Some(Linked { main_repo, branch })
+}
+
+/// The branch short name in a `HEAD` file, or the first 7 characters of a detached commit.
+fn branch(head: &str) -> Option<String> {
+    let head = head.trim();
+    match head.strip_prefix("ref:") {
+        Some(name) => {
+            let name = name.trim();
+            Some(name.strip_prefix("refs/heads/").unwrap_or(name).to_owned())
+        }
+        None if head.len() >= 7 && head.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Some(head[..7].to_owned())
+        }
+        None => None,
+    }
 }
 
 #[derive(Clone)]
 struct ItemRef {
     path: Arc<str>,
     kind: Kind,
+    /// An agent root's unruled child, which folds into the remainder when under [`AGENT_ITEM`].
+    fold: bool,
+}
+
+impl ItemRef {
+    fn new(path: &str, kind: Kind) -> Self {
+        ItemRef {
+            path: Arc::from(path),
+            kind,
+            fold: false,
+        }
+    }
 }
 
 /// Where the bytes of a directory go.
 #[derive(Clone)]
 struct Owner {
-    project: usize,
+    /// Index of the project or agent in the scan's list of names.
+    group: usize,
     /// `Kind::Other` means the directory is not classified, so its children still may be.
     item: ItemRef,
     /// Nested linked worktrees that enclose the directory.
@@ -285,13 +478,11 @@ struct Owner {
 }
 
 impl Owner {
-    fn project(project: usize) -> Self {
+    /// The remainder item of a project or agent.
+    fn new(group: usize) -> Self {
         Owner {
-            project,
-            item: ItemRef {
-                path: Arc::from(""),
-                kind: Kind::Other,
-            },
+            group,
+            item: ItemRef::new("", Kind::Other),
             worktrees: Arc::from([]),
         }
     }
@@ -301,13 +492,27 @@ impl Owner {
     }
 }
 
+/// How the entries of a directory are assigned to items.
+#[derive(Clone, Copy)]
+enum Scope {
+    /// Classified by name and marker files. `parent_markers` are the markers of the parent.
+    Project { parent_markers: u16 },
+    /// Below an agent root. `split` is true for an unruled root, whose children become items.
+    /// `special` is true when a rule or a skipped root lies below the directory.
+    Agent { split: bool, special: bool },
+}
+
 struct Task {
     dir: PathBuf,
-    /// Path relative to the project, empty for the project directory itself.
+    /// Path relative to the project, empty for the project directory itself. In an agent,
+    /// the path as items show it.
     rel: String,
-    /// The directory's own blocks, from the parent's listing.
+    /// The directory's own blocks and mtime, from the parent's listing.
     bytes: u64,
-    parent_markers: u16,
+    modified: i64,
+    /// Device of the root the directory was reached from. Other devices are left out.
+    dev: u64,
+    scope: Scope,
     owner: Owner,
 }
 
@@ -316,76 +521,83 @@ struct Link {
     dev: u64,
     ino: u64,
     bytes: u64,
+    modified: i64,
     owner: Owner,
+}
+
+#[derive(Clone, Copy)]
+struct Acc {
+    kind: Kind,
+    fold: bool,
+    bytes: u64,
+    modified: i64,
 }
 
 /// What one worker found. Tallies are merged after all workers finish.
 #[derive(Default)]
 struct Tally {
-    items: HashMap<(usize, Arc<str>), (Kind, u64)>,
+    items: HashMap<(usize, Arc<str>), Acc>,
     worktree_bytes: HashMap<(usize, Arc<str>), u64>,
     worktrees: Vec<(usize, Worktree)>,
-    worktree_of: Vec<(usize, String)>,
+    worktree_of: Vec<(usize, Linked)>,
     links: Vec<Link>,
 }
 
 impl Tally {
-    fn add(&mut self, owner: &Owner, bytes: u64) {
-        self.add_item(owner, bytes);
+    fn add(&mut self, owner: &Owner, bytes: u64, modified: i64) {
+        self.add_item(owner, bytes, modified);
         self.add_worktrees(owner, bytes);
     }
 
-    fn add_item(&mut self, owner: &Owner, bytes: u64) {
-        let key = (owner.project, owner.item.path.clone());
-        self.items.entry(key).or_insert((owner.item.kind, 0)).1 += bytes;
+    fn add_item(&mut self, owner: &Owner, bytes: u64, modified: i64) {
+        let key = (owner.group, owner.item.path.clone());
+        let acc = self.items.entry(key).or_insert(Acc {
+            kind: owner.item.kind,
+            fold: owner.item.fold,
+            bytes: 0,
+            modified: 0,
+        });
+        acc.bytes += bytes;
+        acc.modified = acc.modified.max(modified);
     }
 
     fn add_worktrees(&mut self, owner: &Owner, bytes: u64) {
         for wt in owner.worktrees.iter() {
             *self
                 .worktree_bytes
-                .entry((owner.project, wt.clone()))
+                .entry((owner.group, wt.clone()))
                 .or_default() += bytes;
         }
     }
-}
 
-/// Accounts one non-directory entry. Returns the bytes that stay with `owner`'s current item,
-/// so the caller can add them once per directory instead of once per file.
-fn file_bytes(
-    tally: &mut Tally,
-    owner: &Owner,
-    rel: &str,
-    name: &OsStr,
-    meta: &fs::Metadata,
-) -> u64 {
-    let bytes = meta.blocks() * 512;
-    let large = owner.unclassified() && bytes >= LARGE_FILE;
-    let owner = if large {
-        let item = ItemRef {
-            path: Arc::from(join(rel, name)),
-            kind: large_file_kind(name),
-        };
-        Owner {
-            item,
-            ..owner.clone()
+    /// Accounts one non-directory entry for `owner`, holding hard-linked inodes back until
+    /// every name of them is seen.
+    fn add_file(&mut self, owner: &Owner, meta: &fs::Metadata) {
+        let bytes = meta.blocks() * 512;
+        if meta.nlink() > 1 {
+            self.links.push(Link {
+                dev: meta.dev(),
+                ino: meta.ino(),
+                bytes,
+                modified: meta.mtime(),
+                owner: owner.clone(),
+            });
+        } else {
+            self.add(owner, bytes, meta.mtime());
         }
-    } else if meta.nlink() > 1 {
-        owner.clone()
-    } else {
-        return bytes;
-    };
-    if meta.nlink() > 1 {
-        tally.links.push(Link {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            bytes,
-            owner,
-        });
-    } else {
-        tally.add(&owner, bytes);
     }
-    0
+
+    /// Like [`Tally::add_file`] for a file that stays with its directory's item, except that a
+    /// file without extra hard links goes to `own`, the directory's running bytes and newest
+    /// mtime, so the caller adds it once per directory rather than once per file.
+    fn add_file_or_keep(&mut self, owner: &Owner, meta: &fs::Metadata, own: &mut (u64, i64)) {
+        if meta.nlink() > 1 {
+            self.add_file(owner, meta);
+        } else {
+            own.0 += meta.blocks() * 512;
+            own.1 = own.1.max(meta.mtime());
+        }
+    }
 }
 
 fn join(rel: &str, name: &OsStr) -> String {
@@ -418,14 +630,16 @@ struct Queue {
 }
 
 struct Walker<'a> {
-    root_dev: u64,
+    /// Index of the first agent among the names; projects come before it.
+    first_agent: usize,
+    agents: Vec<AgentWalk>,
     queue: Mutex<Queue>,
     ready: Condvar,
     queued: AtomicUsize,
     /// A worker shares a new directory with idle workers while fewer than this many wait in the queue,
     /// so one huge project still spreads over every thread.
     share_below: usize,
-    /// Unfinished directories per project, to count finished projects for progress.
+    /// Unfinished directories per project or agent, to count finished ones for progress.
     pending: Vec<AtomicUsize>,
     unreadable: AtomicU64,
     progress: &'a Progress,
@@ -465,7 +679,7 @@ impl Walker<'_> {
     }
 
     fn spawn(&self, task: Task, local: &mut Vec<Task>) {
-        self.pending[task.owner.project].fetch_add(1, Ordering::Relaxed);
+        self.pending[task.owner.group].fetch_add(1, Ordering::Relaxed);
         if self.queued.load(Ordering::Relaxed) < self.share_below {
             let mut queue = self.queue.lock().unwrap();
             queue.tasks.push(task);
@@ -477,10 +691,43 @@ impl Walker<'_> {
         }
     }
 
-    fn finish(&self, project: usize) {
-        if self.pending[project].fetch_sub(1, Ordering::Relaxed) == 1 {
+    fn finish(&self, group: usize) {
+        if self.pending[group].fetch_sub(1, Ordering::Relaxed) == 1 {
             self.progress.done.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// The owner of an entry below an agent directory when it differs from the directory's,
+    /// and whether a rule or a skipped root lies below the entry. `None` skips the entry.
+    fn agent_child(
+        &self,
+        owner: &Owner,
+        rel: &str,
+        entry: &DirEntry,
+        split: bool,
+        special: bool,
+    ) -> Option<(Option<Owner>, bool)> {
+        if !split && !special {
+            return Some((None, false));
+        }
+        let agent = &self.agents[owner.group - self.first_agent];
+        let path = entry.path();
+        if special && agent.skip.contains(&path) {
+            return None;
+        }
+        let item = match agent.rules.get(&path) {
+            Some(&kind) => Some(ItemRef::new(&join(rel, &entry.file_name()), kind)),
+            None if split => Some(ItemRef {
+                fold: true,
+                ..ItemRef::new(&join(rel, &entry.file_name()), Kind::Other)
+            }),
+            None => None,
+        };
+        let owner = item.map(|item| Owner {
+            item,
+            ..owner.clone()
+        });
+        Some((owner, special && agent.below(&path)))
     }
 
     fn walk(&self, task: Task, tally: &mut Tally, local: &mut Vec<Task>) {
@@ -488,10 +735,12 @@ impl Walker<'_> {
             dir,
             rel,
             bytes,
-            parent_markers,
+            modified,
+            dev,
+            scope,
             mut owner,
         } = task;
-        let project = owner.project;
+        let group = owner.group;
         let mut unreadable = 0;
         let entries: Vec<DirEntry> = match fs::read_dir(&dir) {
             Ok(read) => read
@@ -510,68 +759,97 @@ impl Walker<'_> {
             markers |= marker(&name);
             git_file |= name == ".git" && entry.file_type().is_ok_and(|t| t.is_file());
         }
-        if owner.unclassified() && !rel.is_empty() {
+        if let Scope::Project { parent_markers } = scope
+            && owner.unclassified()
+            && !rel.is_empty()
+        {
             let name = dir.file_name().map_or(&[][..], OsStr::as_encoded_bytes);
             if let Some(kind) = classify(name, parent_markers, markers) {
-                owner.item = ItemRef {
-                    path: Arc::from(rel.as_str()),
-                    kind,
-                };
+                owner.item = ItemRef::new(&rel, kind);
             }
         }
-        if git_file && let Some(main_repo) = linked_worktree(&dir.join(".git")) {
+        if git_file && let Some(linked) = linked_worktree(&dir.join(".git")) {
             if rel.is_empty() {
-                tally.worktree_of.push((project, main_repo));
+                tally.worktree_of.push((group, linked));
             } else {
                 let worktree = Worktree {
                     path: rel.clone(),
-                    main_repo,
-                    branch: None,
+                    main_repo: linked.main_repo,
+                    branch: linked.branch,
                     bytes: 0,
                 };
-                tally.worktrees.push((project, worktree));
+                tally.worktrees.push((group, worktree));
                 let path: Arc<str> = Arc::from(rel.as_str());
                 owner.worktrees = owner.worktrees.iter().cloned().chain([path]).collect();
             }
         }
 
-        let mut own = bytes;
+        let mut own = (bytes, modified);
         for entry in entries {
             let Some((entry, meta)) = stat(Ok(entry), &mut unreadable) else {
                 continue;
             };
             // Like `du -x`: an entry on another filesystem is left out entirely. On btrfs this
             // includes subvolumes, which have their own st_dev.
-            if meta.dev() != self.root_dev {
+            if meta.dev() != dev {
                 continue;
             }
             let name = entry.file_name();
+            let (child_owner, child_scope) = match scope {
+                Scope::Project { .. } => (
+                    None,
+                    Scope::Project {
+                        parent_markers: markers,
+                    },
+                ),
+                Scope::Agent { split, special } => {
+                    let Some((child_owner, special)) =
+                        self.agent_child(&owner, &rel, &entry, split, special)
+                    else {
+                        continue;
+                    };
+                    let scope = Scope::Agent {
+                        split: false,
+                        special,
+                    };
+                    (child_owner, scope)
+                }
+            };
             if meta.is_dir() {
                 let child = Task {
                     dir: entry.path(),
                     rel: join(&rel, &name),
                     bytes: meta.blocks() * 512,
-                    parent_markers: markers,
-                    owner: owner.clone(),
+                    modified: meta.mtime(),
+                    dev,
+                    scope: child_scope,
+                    owner: child_owner.unwrap_or_else(|| owner.clone()),
                 };
                 self.spawn(child, local);
-            } else {
-                own += file_bytes(tally, &owner, &rel, &name, &meta);
+                continue;
+            }
+            let child_owner = match scope {
+                Scope::Project { .. } => large_file(&owner, &rel, &name, &meta),
+                Scope::Agent { .. } => child_owner,
+            };
+            match child_owner {
+                Some(child) => tally.add_file(&child, &meta),
+                None => tally.add_file_or_keep(&owner, &meta, &mut own),
             }
         }
-        tally.add(&owner, own);
+        tally.add(&owner, own.0, own.1);
         if unreadable > 0 {
             self.unreadable.fetch_add(unreadable, Ordering::Relaxed);
         }
-        self.finish(project);
+        self.finish(group);
     }
 }
 
 fn assemble(names: Vec<String>, tallies: Vec<Tally>) -> Vec<Project> {
     let mut all = Tally::default();
     for t in tallies {
-        for (key, (kind, bytes)) in t.items {
-            all.items.entry(key).or_insert((kind, 0)).1 += bytes;
+        for (key, acc) in t.items {
+            merge(&mut all.items, key, acc);
         }
         for (key, bytes) in t.worktree_bytes {
             *all.worktree_bytes.entry(key).or_default() += bytes;
@@ -581,13 +859,13 @@ fn assemble(names: Vec<String>, tallies: Vec<Tally>) -> Vec<Project> {
         all.links.extend(t.links);
     }
 
-    // A hard-linked inode counts once per project, which is what `du -s <project>` reports.
-    // It goes to the item with the smallest path among its names, so the result does not
+    // A hard-linked inode counts once per project or agent, which is what `du -s` reports for
+    // it. It goes to the item with the smallest path among its names, so the result does not
     // depend on which thread saw it first.
     let mut links = std::mem::take(&mut all.links);
     links.sort_unstable_by(|a, b| {
-        (a.owner.project, a.dev, a.ino, &a.owner.item.path).cmp(&(
-            b.owner.project,
+        (a.owner.group, a.dev, a.ino, &a.owner.item.path).cmp(&(
+            b.owner.group,
             b.dev,
             b.ino,
             &b.owner.item.path,
@@ -596,18 +874,29 @@ fn assemble(names: Vec<String>, tallies: Vec<Tally>) -> Vec<Project> {
     let mut in_worktree = HashSet::new();
     let mut last = None;
     for link in &links {
-        let inode = (link.owner.project, link.dev, link.ino);
+        let inode = (link.owner.group, link.dev, link.ino);
         if last != Some(inode) {
-            all.add_item(&link.owner, link.bytes);
+            all.add_item(&link.owner, link.bytes, link.modified);
             last = Some(inode);
         }
         for wt in link.owner.worktrees.iter() {
-            if in_worktree.insert((link.owner.project, wt.clone(), link.dev, link.ino)) {
+            if in_worktree.insert((link.owner.group, wt.clone(), link.dev, link.ino)) {
                 *all.worktree_bytes
-                    .entry((link.owner.project, wt.clone()))
+                    .entry((link.owner.group, wt.clone()))
                     .or_default() += link.bytes;
             }
         }
+    }
+
+    // An agent root's small unruled children join the agent's remainder.
+    let mut items = HashMap::with_capacity(all.items.len());
+    for ((group, path), acc) in all.items {
+        let path = if acc.fold && acc.bytes < AGENT_ITEM {
+            Arc::from("")
+        } else {
+            path
+        };
+        merge(&mut items, (group, path), acc);
     }
 
     let mut projects: Vec<Project> = names
@@ -620,28 +909,38 @@ fn assemble(names: Vec<String>, tallies: Vec<Tally>) -> Vec<Project> {
             worktrees: Vec::new(),
         })
         .collect();
-    for ((project, path), (kind, bytes)) in all.items {
-        if bytes > 0 {
-            projects[project].items.push(Item {
+    for ((group, path), acc) in items {
+        if acc.bytes > 0 {
+            projects[group].items.push(Item {
                 path: path.to_string(),
-                kind,
-                bytes,
-                modified: 0,
+                kind: acc.kind,
+                bytes: acc.bytes,
+                modified: acc.modified,
             });
         }
     }
-    for (project, mut worktree) in all.worktrees {
-        let key = (project, Arc::from(worktree.path.as_str()));
+    for (group, mut worktree) in all.worktrees {
+        let key = (group, Arc::from(worktree.path.as_str()));
         worktree.bytes = all.worktree_bytes.get(&key).copied().unwrap_or(0);
-        projects[project].worktrees.push(worktree);
+        projects[group].worktrees.push(worktree);
     }
-    for (project, main_repo) in all.worktree_of {
-        projects[project].worktree_of = Some(main_repo);
+    for (group, linked) in all.worktree_of {
+        projects[group].worktree_of = Some(linked.main_repo);
+        projects[group].branch = linked.branch;
     }
     for p in &mut projects {
         p.items.sort_by(|a, b| a.path.cmp(&b.path));
         p.worktrees.sort_by(|a, b| a.path.cmp(&b.path));
     }
-    projects.sort_by(|a, b| a.name.cmp(&b.name));
     projects
+}
+
+fn merge(items: &mut HashMap<(usize, Arc<str>), Acc>, key: (usize, Arc<str>), acc: Acc) {
+    let into = items.entry(key).or_insert(Acc {
+        bytes: 0,
+        modified: 0,
+        ..acc
+    });
+    into.bytes += acc.bytes;
+    into.modified = into.modified.max(acc.modified);
 }

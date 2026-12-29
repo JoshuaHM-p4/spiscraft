@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
+use spiscraft::agents;
 use spiscraft::diff::{Diff, diff};
 use spiscraft::format::{age, delta, parse_duration, size};
 use spiscraft::history::{self, Baseline, baseline_at, home_dir};
@@ -73,7 +74,7 @@ fn run(cli: Cli) -> Result<()> {
     let root = resolve_root(&root)?;
     let history_path = history::default_path()?;
     match cli.command {
-        None => tui::run(root, history_path),
+        None => tui::run(root, history_path, Some(agents::specs(&home_dir()?))),
         Some(Command::Scan { quiet }) => scan_command(&root, &history_path, quiet),
         Some(Command::Diff { since }) => diff_command(&root, &history_path, since),
     }
@@ -89,7 +90,11 @@ fn warn_corrupt(count: usize, path: &Path) {
 }
 
 fn scan_command(root: &Path, history_path: &Path, quiet: bool) -> Result<()> {
-    let snapshot = scan(root, &Progress::default())?;
+    let snapshot = scan(
+        root,
+        Some(&agents::specs(&home_dir()?)),
+        &Progress::default(),
+    )?;
     let saved = history::save(history_path, snapshot.clone())?;
     warn_corrupt(saved.corrupt, history_path);
     if quiet {

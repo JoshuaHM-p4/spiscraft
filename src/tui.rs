@@ -17,13 +17,13 @@ use spiscraft::diff::{Diff, ProjectDiff, diff};
 use spiscraft::format::{age, delta, size};
 use spiscraft::history::{self, Baseline, History, baseline_at};
 use spiscraft::model::{Kind, Snapshot, unix_now};
-use spiscraft::scan::{Progress, scan};
+use spiscraft::scan::{AgentSpec, Progress, scan};
 
 const DAY: i64 = 86_400;
 
-pub fn run(root: PathBuf, history_path: PathBuf) -> Result<()> {
+pub fn run(root: PathBuf, history_path: PathBuf, agents: Option<Vec<AgentSpec>>) -> Result<()> {
     let history = history::load(&history_path)?;
-    let mut app = App::new(root, history_path, history);
+    let mut app = App::new(root, history_path, history, agents);
     app.start_scan();
     let mut terminal = match ratatui::try_init() {
         Ok(terminal) => terminal,
@@ -105,6 +105,7 @@ struct Comparison {
 
 struct App {
     root: PathBuf,
+    agents: Option<Vec<AgentSpec>>,
     history_path: PathBuf,
     /// Snapshots of this root, oldest first.
     snapshots: Vec<Snapshot>,
@@ -135,9 +136,15 @@ struct ItemRow<'a> {
 }
 
 impl App {
-    fn new(root: PathBuf, history_path: PathBuf, history: History) -> Self {
+    fn new(
+        root: PathBuf,
+        history_path: PathBuf,
+        history: History,
+        agents: Option<Vec<AgentSpec>>,
+    ) -> Self {
         let mut app = App {
             root,
+            agents,
             history_path,
             snapshots: Vec::new(),
             corrupt: 0,
@@ -196,13 +203,14 @@ impl App {
         }
         let progress = Arc::new(Progress::default());
         let (tx, rx) = mpsc::channel();
-        let (root, path, shared) = (
+        let (root, agents, path, shared) = (
             self.root.clone(),
+            self.agents.clone(),
             self.history_path.clone(),
             progress.clone(),
         );
         thread::spawn(move || {
-            let result = scan(&root, &shared)
+            let result = scan(&root, agents.as_deref(), &shared)
                 .and_then(|snap| history::save(&path, snap))
                 .and_then(|_| history::load(&path));
             let _ = tx.send(result);
