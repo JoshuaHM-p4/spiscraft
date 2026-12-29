@@ -1,9 +1,9 @@
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::widgets::Widget;
 
-use super::{ChartStyle, LOWER_EIGHTHS, clip, put, put_centred, text_width};
+use super::{ChartStyle, clip, put, put_centred, text_width};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layer {
@@ -44,31 +44,62 @@ impl StackedArea<'_> {
         &self.samples[after.saturating_sub(1)]
     }
 
-    fn draw_column(&self, sample: &Sample, max: u64, x: u16, plot: Rect, buf: &mut Buffer) {
-        let scale = f64::from(plot.height) * 8.0 / max as f64;
+    /// The top of each layer of `sample`, stacked, in graph levels.
+    fn tops(&self, sample: &Sample, scale: f64) -> Vec<u32> {
         let mut sum = 0;
-        let tops: Vec<u32> = (0..self.layers.len())
+        (0..self.layers.len())
             .map(|k| {
                 sum += sample.values.get(k).copied().unwrap_or(0);
                 (sum as f64 * scale).round() as u32
             })
-            .collect();
-        let layer_at = |pos: u32| tops.iter().position(|&top| top > pos);
-        for r in 0..plot.height {
-            let bottom = u32::from(r) * 8;
-            let Some(lower) = layer_at(bottom) else { break };
-            let filled = tops[lower].min(bottom + 8) - bottom;
-            let cell = &mut buf[(x, plot.bottom() - 1 - r)];
-            if filled == 8 {
-                cell.set_symbol(" ").set_bg(self.layers[lower].color);
-            } else {
-                cell.set_char(LOWER_EIGHTHS[filled as usize])
-                    .set_fg(self.layers[lower].color);
-                if let Some(upper) = layer_at(bottom + 7) {
-                    cell.set_bg(self.layers[upper].color);
-                }
+            .collect()
+    }
+
+    /// Draws the cell whose levels start at `bottom`, from the layer tops of each of its
+    /// point columns. Where the symbol shares cells, the lowest layer in the cell is the
+    /// glyph and the layer at its top the background. Otherwise the cell takes the colour
+    /// of the layer that covers most of it.
+    fn draw_cell(&self, columns: &[Vec<u32>], bottom: u32, cell: &mut Cell) {
+        let symbol = self.style.symbol;
+        let levels = symbol.grid().1;
+        if symbol.shares_cells() {
+            let tops = &columns[0];
+            let layer_at = |pos: u32| tops.iter().position(|&top| top > pos);
+            let Some(lower) = layer_at(bottom) else {
+                return;
+            };
+            let filled = tops[lower].min(bottom + levels) - bottom;
+            cell.set_char(symbol.graph_cell([filled, 0]))
+                .set_fg(self.layers[lower].color);
+            if let Some(upper) = layer_at(bottom + levels - 1).filter(|_| filled < levels) {
+                cell.set_bg(self.layers[upper].color);
             }
+            return;
         }
+        let cover = |k: usize| -> u32 {
+            let top = bottom + levels;
+            columns
+                .iter()
+                .map(|tops| {
+                    let below = if k == 0 { 0 } else { tops[k - 1] };
+                    tops[k].min(top).saturating_sub(below.max(bottom))
+                })
+                .sum()
+        };
+        let most = (0..self.layers.len())
+            .map(|k| (cover(k), k))
+            .filter(|&(covered, _)| covered > 0)
+            .max_by_key(|&(covered, k)| (covered, std::cmp::Reverse(k)));
+        let Some((_, k)) = most else {
+            return;
+        };
+        let mut up = [0; 2];
+        for (side, tops) in columns.iter().enumerate() {
+            let top = tops.last().copied().unwrap_or(0);
+            up[side] = top.saturating_sub(bottom).min(levels);
+        }
+        cell.set_char(symbol.graph_cell(up))
+            .set_fg(self.layers[k].color);
     }
 }
 
@@ -138,14 +169,26 @@ impl Widget for StackedArea<'_> {
         if max == 0 {
             return;
         }
+        let (across, levels) = self.style.symbol.grid();
+        let points = usize::from(plot.width) * across;
+        let scale = f64::from(plot.height) * f64::from(levels) / max as f64;
         let span = self.now.saturating_sub(first.time).max(0) as f64;
-        for c in 0..plot.width {
-            let time = if plot.width > 1 {
-                first.time.saturating_add((span * f64::from(c) / f64::from(plot.width - 1)).round() as i64)
-            } else {
-                first.time.max(self.now)
-            };
-            self.draw_column(self.sample_at(time), max, plot.x + c, plot, buf);
+        let tops: Vec<Vec<u32>> = (0..points)
+            .map(|j| {
+                let time = if points > 1 {
+                    let at = span * j as f64 / (points - 1) as f64;
+                    first.time.saturating_add(at.round() as i64)
+                } else {
+                    first.time.max(self.now)
+                };
+                self.tops(self.sample_at(time), scale)
+            })
+            .collect();
+        for (c, columns) in tops.chunks(across).enumerate() {
+            for r in 0..plot.height {
+                let cell = &mut buf[(plot.x + c as u16, plot.bottom() - 1 - r)];
+                self.draw_cell(columns, u32::from(r) * levels, cell);
+            }
         }
     }
 }

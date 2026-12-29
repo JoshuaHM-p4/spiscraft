@@ -36,20 +36,17 @@ impl Widget for Meter {
     }
 }
 
-/// An area graph of a series in braille dots, two across and four up per
-/// cell, coloured by height along the meter gradient.
+/// An area graph of a series in the style's symbol, coloured by height along the meter
+/// gradient.
 #[derive(Clone, Copy, Debug)]
-pub struct BrailleGraph<'a> {
+pub struct Graph<'a> {
     pub series: &'a [f64],
     /// The value at the top edge; the series maximum when `None`.
     pub max: Option<f64>,
     pub style: ChartStyle,
 }
 
-/// Dot bits of the left and right braille columns, bottom dot first.
-const DOTS: [[u8; 4]; 2] = [[0x40, 0x04, 0x02, 0x01], [0x80, 0x20, 0x10, 0x08]];
-
-impl BrailleGraph<'_> {
+impl Graph<'_> {
     /// `count` points across the series: the largest value of each bucket
     /// when shrinking, a linear blend between neighbours when stretching.
     fn resample(&self, count: usize) -> Vec<f64> {
@@ -71,23 +68,25 @@ impl BrailleGraph<'_> {
     }
 }
 
-impl Widget for BrailleGraph<'_> {
+impl Widget for Graph<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let area = clip(area, buf);
         if area.is_empty() || self.series.is_empty() {
             return;
         }
-        let points = self.resample(usize::from(area.width) * 2);
+        let symbol = self.style.symbol;
+        let (across, levels) = symbol.grid();
+        let points = self.resample(usize::from(area.width) * across);
         let max = self
             .max
             .unwrap_or_else(|| points.iter().copied().fold(0.0, f64::max));
         if max.is_nan() || max <= 0.0 {
             return;
         }
-        let dots = f64::from(area.height) * 4.0;
+        let top = f64::from(area.height) * f64::from(levels);
         let heights: Vec<u32> = points
             .iter()
-            .map(|v| (v / max * dots).round().clamp(0.0, dots) as u32)
+            .map(|v| (v / max * top).round().clamp(0.0, top) as u32)
             .collect();
         for r in 0..area.height {
             let y = area.bottom() - 1 - r;
@@ -95,17 +94,15 @@ impl Widget for BrailleGraph<'_> {
                 self.style.meter,
                 (f64::from(r) + 0.5) / f64::from(area.height),
             );
-            for c in 0..area.width {
-                let mut bits = 0u8;
-                for (side, column) in DOTS.iter().enumerate() {
-                    let up = heights[usize::from(c) * 2 + side]
-                        .saturating_sub(u32::from(r) * 4)
-                        .min(4);
-                    bits |= column[..up as usize].iter().fold(0, |acc, bit| acc | bit);
+            for (c, column) in heights.chunks(across).enumerate() {
+                let mut up = [0; 2];
+                for (side, height) in column.iter().enumerate() {
+                    up[side] = height.saturating_sub(u32::from(r) * levels).min(levels);
                 }
-                if bits > 0 {
-                    let symbol = char::from_u32(0x2800 + u32::from(bits)).unwrap_or(' ');
-                    buf[(area.x + c, y)].set_char(symbol).set_fg(color);
+                if up != [0; 2] {
+                    buf[(area.x + c as u16, y)]
+                        .set_char(symbol.graph_cell(up))
+                        .set_fg(color);
                 }
             }
         }

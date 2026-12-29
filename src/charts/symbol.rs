@@ -1,4 +1,4 @@
-use super::LEFT_EIGHTHS;
+use super::{LEFT_EIGHTHS, LOWER_EIGHTHS};
 
 /// The characters bars and graphs are drawn with, as btop's `graph_symbol`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,6 +53,12 @@ const TTY_BAR: BarGlyphs = BarGlyphs {
     marker: ["│", "│"],
 };
 
+/// Dot bits of the left and right braille columns, bottom dot first.
+const DOTS: [[u8; 4]; 2] = [[0x40, 0x04, 0x02, 0x01], [0x80, 0x20, 0x10, 0x08]];
+
+/// Bottom-aligned halves of a cell, indexed by halves.
+const LOWER_HALVES: [char; 3] = [' ', '▄', '█'];
+
 impl Symbol {
     pub(super) fn bar(self) -> &'static BarGlyphs {
         match self {
@@ -66,5 +72,32 @@ impl Symbol {
     /// both keep their exact share of the cell.
     pub(super) fn shares_cells(self) -> bool {
         self == Symbol::Block
+    }
+
+    /// Points across and levels up in each cell of a graph.
+    pub(super) fn grid(self) -> (usize, u32) {
+        match self {
+            Symbol::Braille => (2, 4),
+            Symbol::Block => (1, 8),
+            Symbol::Tty => (1, 2),
+        }
+    }
+
+    /// The glyph of a graph cell whose point columns are filled `up` levels from its
+    /// bottom. Only the first [`grid`](Self::grid) columns count.
+    pub(super) fn graph_cell(self, up: [u32; 2]) -> char {
+        let level = |side: usize| up[side].min(self.grid().1) as usize;
+        match self {
+            Symbol::Braille => {
+                let bits = (0..2).fold(0, |acc, side| {
+                    DOTS[side][..level(side)]
+                        .iter()
+                        .fold(acc, |acc, bit| acc | bit)
+                });
+                char::from_u32(0x2800 + u32::from(bits)).unwrap_or(' ')
+            }
+            Symbol::Block => LOWER_EIGHTHS[level(0)],
+            Symbol::Tty => LOWER_HALVES[level(0)],
+        }
     }
 }

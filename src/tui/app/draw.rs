@@ -9,8 +9,8 @@ use ratatui::widgets::{Paragraph, Widget, Wrap};
 
 use super::{App, Overlay, ScanState};
 use crate::charts::{
-    BrailleGraph, ChartStyle, KindsChart, Legend, LegendForm, Meter, Scale, StackedArea,
-    StackedBars, Symbol, Treemap, bar_frame, draw_bar,
+    ChartStyle, Graph, KindsChart, Legend, LegendForm, Meter, Scale, StackedArea, StackedBars,
+    Symbol, Treemap, bar_frame, draw_bar,
 };
 use crate::config::{self, Baseline, Chart, Panel};
 use crate::format::{age, delta, local_day, size};
@@ -437,7 +437,7 @@ impl App {
         let high = series.iter().copied().fold(0.0, f64::max);
         let floor = (low - (high - low).max(GIB as f64)).max(0.0);
         let shifted: Vec<f64> = series.iter().map(|v| v - floor).collect();
-        BrailleGraph {
+        Graph {
             series: &shifted,
             max: Some((high - floor) * 2.0),
             style: chart_style(t),

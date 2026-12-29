@@ -4,9 +4,9 @@ use ratatui::style::{Color, Modifier};
 use ratatui::widgets::{StatefulWidget, Widget};
 
 use spiscraft::charts::{
-    BarRow, BarsState, BrailleGraph, ChartStyle, KindsChart, Layer, Legend, LegendEntry,
-    LegendForm, Meter, Sample, Scale, Segment, StackedArea, StackedBars, Symbol, Then, Treemap,
-    TreemapNode, bar_frame, squarify,
+    BarRow, BarsState, ChartStyle, Graph, KindsChart, Layer, Legend, LegendEntry, LegendForm,
+    Meter, Sample, Scale, Segment, StackedArea, StackedBars, Symbol, Then, Treemap, TreemapNode,
+    bar_frame, squarify,
 };
 
 const RED: Color = Color::Rgb(220, 40, 40);
@@ -504,6 +504,10 @@ fn treemap_labels_tiles_and_frames_the_selection() {
 }
 
 fn area_chart(samples: &[Sample], width: u16, height: u16) -> Buffer {
+    area_chart_in(Symbol::Block, samples, width, height)
+}
+
+fn area_chart_in(symbol: Symbol, samples: &[Sample], width: u16, height: u16) -> Buffer {
     let layers = [
         Layer {
             name: "a".into(),
@@ -522,7 +526,7 @@ fn area_chart(samples: &[Sample], width: u16, height: u16) -> Buffer {
         y_label: &label,
         x_labels: ("Dec 1", "now"),
         empty_text: "no history",
-        style: STYLE,
+        style: styled(symbol),
     };
     let mut buf = Buffer::empty(Rect::new(0, 0, width, height));
     chart.render(buf.area, &mut buf);
@@ -613,17 +617,80 @@ fn meter_fills_by_ratio_along_the_gradient() {
 }
 
 #[test]
-fn braille_graph_fills_up_to_each_value() {
-    let mut buf = Buffer::empty(Rect::new(0, 0, 2, 2));
-    BrailleGraph {
-        series: &[0.0, 0.0, 1.0, 1.0],
-        max: None,
-        style: STYLE,
+fn area_chart_in_braille_colours_each_cell_by_its_largest_layer() {
+    let samples = [Sample {
+        time: 40,
+        values: vec![3, 5],
+    }];
+    let buf = area_chart_in(Symbol::Braille, &samples, 12, 3);
+    for x in 2..12 {
+        let cells: Vec<(&str, Color)> = (0..2)
+            .map(|y| (buf[(x, y)].symbol(), buf[(x, y)].fg))
+            .collect();
+        assert_eq!(cells, [("⣿", BLUE), ("⣿", RED)], "column {x}");
     }
-    .render(buf.area, &mut buf);
+
+    let rising = [
+        Sample {
+            time: 0,
+            values: vec![1, 0],
+        },
+        Sample {
+            time: 50,
+            values: vec![2, 0],
+        },
+    ];
+    let buf = area_chart_in(Symbol::Braille, &rising, 12, 2);
+    assert_eq!(text(&buf, 0), "2 ⣤⣤⣤⣤⣤⣿⣿⣿⣿⣿");
+}
+
+#[test]
+fn area_chart_in_tty_stays_in_console_glyphs() {
+    let samples = [
+        Sample {
+            time: 0,
+            values: vec![1, 1],
+        },
+        Sample {
+            time: 50,
+            values: vec![3, 2],
+        },
+    ];
+    let buf = area_chart_in(Symbol::Tty, &samples, 22, 5);
+    let plot: String = (0..4)
+        .flat_map(|y| (2..22).map(move |x| (x, y)))
+        .map(|(x, y)| buf[(x, y)].symbol())
+        .collect();
+    assert!(plot.chars().all(|c| " ▄█".contains(c)), "{plot}");
+    assert!(plot.contains('▄') && plot.contains('█'));
+    let column = |x: u16| (0..4).map(|y| buf[(x, y)].fg).collect::<Vec<_>>();
+    assert_eq!(column(21), [BLUE, RED, RED, RED]);
+}
+
+#[test]
+fn graph_fills_up_to_each_value_in_every_symbol() {
+    let graph = |symbol, width, height, series: &[f64]| {
+        let mut buf = Buffer::empty(Rect::new(0, 0, width, height));
+        Graph {
+            series,
+            max: None,
+            style: styled(symbol),
+        }
+        .render(buf.area, &mut buf);
+        buf
+    };
+    let buf = graph(Symbol::Braille, 2, 2, &[0.0, 0.0, 1.0, 1.0]);
     assert_eq!(text(&buf, 0), " ⣿");
     assert_eq!(text(&buf, 1), " ⣿");
     assert_eq!(buf[(1, 1)].fg, Color::Rgb(100, 200, 0));
+
+    let steps = [1.0, 1.0, 0.5, 0.5];
+    assert_eq!(text(&graph(Symbol::Braille, 2, 1, &steps), 0), "⣿⣤");
+    assert_eq!(text(&graph(Symbol::Block, 2, 1, &steps), 0), "█▄");
+    assert_eq!(text(&graph(Symbol::Tty, 2, 1, &steps), 0), "█▄");
+    let low = [1.0, 0.2];
+    assert_eq!(text(&graph(Symbol::Block, 2, 1, &low), 0), "█▂");
+    assert_eq!(text(&graph(Symbol::Tty, 2, 1, &low), 0), "█ ");
 }
 
 #[test]
@@ -716,8 +783,14 @@ fn widgets_stay_inside_tiny_areas() {
         },
     ];
     let label = |v: u64| v.to_string();
-    for (width, height) in [(0, 0), (1, 1), (0, 5), (5, 0), (2, 1)] {
-        for progress in [0.0, 0.4, 0.75, 1.0] {
+    let sizes = [(0, 0), (1, 1), (0, 5), (5, 0), (2, 1)];
+    let progresses = [0.0, 0.4, 0.75, 1.0];
+    for (symbol, _) in SYMBOLS {
+        let style = styled(symbol);
+        for ((width, height), progress) in sizes
+            .into_iter()
+            .flat_map(|size| progresses.map(|p| (size, p)))
+        {
             let blank = Buffer::filled(Rect::new(0, 0, 7, 7), Cell::new("x"));
             let mut buf = blank.clone();
             let area = Rect::new(3, 3, width, height);
@@ -727,7 +800,7 @@ fn widgets_stay_inside_tiny_areas() {
                 scale: Scale::Shared,
                 progress,
                 names: true,
-                style: STYLE,
+                style,
             }
             .render(area, &mut buf, &mut state);
             KindsChart {
@@ -736,19 +809,19 @@ fn widgets_stay_inside_tiny_areas() {
                 progress,
                 names: true,
                 format: &label,
-                style: STYLE,
+                style,
             }
             .render(area, &mut buf);
             Legend {
                 entries: &entries,
                 form: LegendForm::Full,
-                style: STYLE,
+                style,
             }
             .render(area, &mut buf);
             Legend {
                 entries: &entries,
                 form: LegendForm::Compact,
-                style: STYLE,
+                style,
             }
             .render(area, &mut buf);
             StackedArea {
@@ -758,7 +831,7 @@ fn widgets_stay_inside_tiny_areas() {
                 y_label: &label,
                 x_labels: ("a", "b"),
                 empty_text: "none",
-                style: STYLE,
+                style,
             }
             .render(area, &mut buf);
             StackedArea {
@@ -768,29 +841,25 @@ fn widgets_stay_inside_tiny_areas() {
                 y_label: &label,
                 x_labels: ("a", "b"),
                 empty_text: "none",
-                style: STYLE,
+                style,
             }
             .render(area, &mut buf);
             Treemap {
                 nodes: &nodes,
-                style: STYLE,
+                style,
             }
             .render(area, &mut buf);
-            Meter {
-                ratio: 0.7,
-                style: STYLE,
-            }
-            .render(area, &mut buf);
-            BrailleGraph {
+            Meter { ratio: 0.7, style }.render(area, &mut buf);
+            Graph {
                 series: &[1.0, 3.0, 2.0],
                 max: None,
-                style: STYLE,
+                style,
             }
             .render(area, &mut buf);
-            BrailleGraph {
+            Graph {
                 series: &[],
                 max: None,
-                style: STYLE,
+                style,
             }
             .render(area, &mut buf);
             for (x, y) in (0..7).flat_map(|y| (0..7).map(move |x| (x, y))) {
@@ -798,7 +867,7 @@ fn widgets_stay_inside_tiny_areas() {
                     assert_eq!(
                         buf[(x, y)],
                         blank[(x, y)],
-                        "wrote outside {area:?} at {x},{y}"
+                        "wrote outside {area:?} at {x},{y} in {symbol:?}"
                     );
                 }
             }

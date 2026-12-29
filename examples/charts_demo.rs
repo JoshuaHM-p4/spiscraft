@@ -19,9 +19,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, StatefulWidget, Widget};
 
 use spiscraft::charts::{
-    BarRow, BarsState, BrailleGraph, ChartStyle, KindsChart, Layer, Legend, LegendEntry,
-    LegendForm, Meter, Sample, Scale, Segment, StackedArea, StackedBars, Symbol, Then, Treemap,
-    TreemapNode,
+    BarRow, BarsState, ChartStyle, Graph, KindsChart, Layer, Legend, LegendEntry, LegendForm,
+    Meter, Sample, Scale, Segment, StackedArea, StackedBars, Symbol, Then, Treemap, TreemapNode,
 };
 
 const MIB: u64 = 1 << 20;
@@ -579,7 +578,7 @@ fn draw_graphs(style: ChartStyle, area: Rect, buf: &mut Buffer) {
             Span::styled(human(last), Style::new().fg(style.inactive)),
         ])
         .render(label, buf);
-        BrailleGraph {
+        Graph {
             series: values,
             max: None,
             style,

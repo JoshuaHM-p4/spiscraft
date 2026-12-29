@@ -15,7 +15,7 @@ pub use bars::{
     BarFrame, BarPiece, BarRow, BarsState, Ghost, Scale, StackedBars, Then, bar_frame, draw_bar,
     fade,
 };
-pub use graph::{BrailleGraph, Meter};
+pub use graph::{Graph, Meter};
 pub use kinds::KindsChart;
 pub use legend::{Legend, LegendEntry, LegendForm};
 pub use symbol::Symbol;
