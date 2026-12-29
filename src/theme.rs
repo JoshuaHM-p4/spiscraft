@@ -151,6 +151,51 @@ impl Theme {
     }
 }
 
+/// The contrast ratio spiscraft wants between inactive text and the background.
+const INACTIVE_CONTRAST: f64 = 3.0;
+
+/// WCAG relative luminance of an RGB colour.
+fn luminance(r: u8, g: u8, b: u8) -> f64 {
+    let channel = |c: u8| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.039_28 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+    let (la, lb) = (luminance(a.0, a.1, a.2), luminance(b.0, b.1, b.2));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+impl Theme {
+    /// btop draws `inactive_fg` only on empty meters and switched-off labels, so many btop
+    /// themes set it close to the background. spiscraft also writes secondary text in it, so
+    /// it moves toward `main_fg` until it reaches [`INACTIVE_CONTRAST`] on `main_bg`.
+    fn lift_inactive(&mut self) {
+        let (Some(Color::Rgb(br, bg, bb)), Color::Rgb(fr, fg, fb), Color::Rgb(ir, ig, ib)) =
+            (self.main_bg, self.main_fg, self.inactive_fg)
+        else {
+            return;
+        };
+        let mix = |from: u8, to: u8, t: f64| {
+            (f64::from(from) + (f64::from(to) - f64::from(from)) * t).round() as u8
+        };
+        for step in 0..=10 {
+            let t = f64::from(step) / 10.0;
+            let lifted = (mix(ir, fr, t), mix(ig, fg, t), mix(ib, fb, t));
+            if contrast(lifted, (br, bg, bb)) >= INACTIVE_CONTRAST || step == 10 {
+                self.inactive_fg = Color::Rgb(lifted.0, lifted.1, lifted.2);
+                return;
+            }
+        }
+    }
+}
+
 /// btop keys and the slot each one sets.
 const BTOP_SLOTS: &[(&str, &str)] = &[
     ("main_bg", "main_bg"),
@@ -329,7 +374,8 @@ pub fn load(name: &str, config_dir: &Path) -> (Theme, Vec<String>) {
             .find_map(|path| Some((fs::read_to_string(&path).ok()?, path)));
         match found {
             Some((text, path)) => {
-                theme.apply_btop(&text, &path.display().to_string(), &mut warnings)
+                theme.apply_btop(&text, &path.display().to_string(), &mut warnings);
+                theme.lift_inactive();
             }
             None => warnings.push(format!("no btop theme named {btop:?}; using default")),
         }

@@ -133,3 +133,23 @@ fn default_falls_back_to_terminal_without_truecolor() {
     assert_eq!(effective_name("default", Some("24bit")), "default");
     assert_eq!(effective_name("nord", None), "nord");
 }
+
+#[test]
+fn a_btop_theme_with_inactive_text_near_its_background_is_lifted_until_it_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path().join("spiscraft");
+    let btop = dir.path().join("btop/themes");
+    fs::create_dir_all(&btop).unwrap();
+    let theme = |inactive: &str| {
+        format!(
+            "theme[main_bg]=\"#1d2021\"\ntheme[main_fg]=\"#a89984\"\ntheme[inactive_fg]=\"{inactive}\"\n"
+        )
+    };
+    fs::write(btop.join("dim.theme"), theme("#282828")).unwrap();
+    fs::write(btop.join("clear.theme"), theme("#77767b")).unwrap();
+    let (dim, _) = theme::load("btop:dim", &config_dir);
+    let (clear, _) = theme::load("btop:clear", &config_dir);
+    // 60% of the way from #282828 to #a89984 is the first tenth that reaches 3:1 on #1d2021.
+    assert_eq!(dim.inactive_fg, Color::Rgb(0x75, 0x6c, 0x5f));
+    assert_eq!(clear.inactive_fg, Color::Rgb(0x77, 0x76, 0x7b));
+}
