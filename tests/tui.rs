@@ -588,10 +588,10 @@ fn the_menu_previews_a_theme_and_saves_the_config_when_it_closes() {
     let (terminal, _) = theme::load("terminal", dir.path());
     let mut h = harness(three_projects(), Config::default());
     assert_eq!(h.buffer(160, 45)[(0, 0)].fg, default_theme().disk_box);
-    h.press(&["m", "l"]);
+    h.press(&["esc", "l"]);
     assert_eq!(h.buffer(160, 45)[(0, 0)].fg, terminal.disk_box);
     assert!(!h.config_path.exists());
-    h.press(&["m"]);
+    h.press(&["esc"]);
     let (saved, warnings) = Config::load(&h.config_path);
     assert_eq!(warnings, Vec::<String>::new());
     assert_eq!(saved.theme, "terminal");
@@ -609,11 +609,11 @@ fn choosing_another_graph_symbol_in_the_menu_redraws_the_bars_in_it() {
     let before = h.screen(160, 45);
     assert!(count(&before, '⣿') > 0);
     assert_eq!(count(&before, '█'), 0);
-    h.press(&["m", "j", "j", "j", "j", "l"]);
+    h.press(&["esc", "j", "j", "j", "j", "l"]);
     let menu = h.screen(160, 45).join("\n");
     assert!(menu.contains("graph symbol"), "{menu}");
     assert!(menu.contains("block"), "{menu}");
-    h.press(&["m"]);
+    h.press(&["esc"]);
     let after = h.screen(160, 45);
     assert_eq!(count(&after, '⣿'), 0);
     assert!(count(&after, '█') > 0);
@@ -626,7 +626,7 @@ fn choosing_another_graph_symbol_in_the_menu_redraws_the_bars_in_it() {
 #[test]
 fn the_menu_refuses_a_missing_project_directory_and_says_why() {
     let mut h = harness(three_projects(), Config::default());
-    h.press(&["m", "G", "enter"]);
+    h.press(&["esc", "G", "enter"]);
     let typed: Vec<String> = "/no/such/dir".chars().map(String::from).collect();
     let typed: Vec<&str> = typed.iter().map(String::as_str).collect();
     h.press(&typed);
@@ -639,13 +639,13 @@ fn the_menu_refuses_a_missing_project_directory_and_says_why() {
 #[test]
 fn the_menu_refuses_a_key_another_action_has_and_names_it() {
     let mut h = harness(three_projects(), Config::default());
-    h.press(&["m", "tab", "enter", "k"]);
+    h.press(&["esc", "tab", "enter", "k"]);
     let text = h.screen(160, 45).join("\n");
     assert!(
         text.contains("k is already the key of up; choose another"),
         "{text}"
     );
-    h.press(&["enter", "n", "m"]);
+    h.press(&["enter", "n", "esc"]);
     h.press(&["n"]);
     assert!(h.selected().starts_with("beta"), "{}", h.selected());
     assert_eq!(Config::load(&h.config_path).0.keys["down"], "n");
@@ -654,7 +654,7 @@ fn the_menu_refuses_a_key_another_action_has_and_names_it() {
 #[test]
 fn the_menu_shows_the_wordmark_only_when_the_window_is_wide_enough() {
     let mut h = harness(three_projects(), Config::default());
-    h.press(&["m"]);
+    h.press(&["esc"]);
     let wide = h.screen(160, 45).join("\n");
     assert!(wide.contains("▄▄▄▄▄"), "{wide}");
     assert!(!wide.contains(" spiscraft "), "{wide}");
@@ -694,7 +694,7 @@ fn wordmark_colors(h: &mut Harness) -> (Vec<Color>, Vec<Color>) {
 #[test]
 fn the_wordmark_takes_its_colours_from_the_theme_and_follows_a_theme_change() {
     let mut h = harness(three_projects(), Config::default());
-    h.press(&["m"]);
+    h.press(&["esc"]);
     let lit = Color::Rgb(0x56, 0xd3, 0x64);
     let edge = Color::Rgb(0x3c, 0x94, 0x46);
     let unlit = Color::Rgb(0x48, 0x4f, 0x58);
@@ -809,4 +809,56 @@ fn item_bars_are_captioned_with_when_their_own_item_last_changed() {
         caption(&mut h, "target").as_deref(),
         Some("Dec 25 16:00:00 → Dec 29 13:00:00")
     );
+}
+
+fn menu_open(h: &mut Harness) -> bool {
+    h.screen(160, 45).join("\n").contains("┐menu┌")
+}
+
+#[test]
+fn escape_opens_the_menu_from_the_top_and_from_inside_an_entry_and_m_does_nothing() {
+    let mut h = harness(three_projects(), Config::default());
+    h.press(&["m"]);
+    assert!(!menu_open(&mut h));
+    assert!(h.selected().starts_with("alpha"), "{}", h.selected());
+    h.press(&["esc"]);
+    assert!(menu_open(&mut h));
+    h.press(&["esc"]);
+    assert!(!menu_open(&mut h));
+    h.press(&["l", "esc"]);
+    assert!(menu_open(&mut h));
+    h.press(&["esc"]);
+    assert!(h.selected().starts_with("node_modules"), "{}", h.selected());
+    h.press(&["h"]);
+    assert!(h.selected().starts_with("alpha"), "{}", h.selected());
+    h.press(&["l", "backspace"]);
+    assert!(h.selected().starts_with("alpha"), "{}", h.selected());
+    let footer = h.screen(160, 45).pop().unwrap();
+    assert!(footer.contains("esc menu"), "{footer}");
+}
+
+#[test]
+fn escape_closes_help_and_cancels_the_directory_field_and_a_key_capture() {
+    let mut h = harness(three_projects(), Config::default());
+    h.press(&["?"]);
+    assert!(h.screen(160, 45).join("\n").contains("┐help┌"));
+    h.press(&["esc"]);
+    assert!(!h.screen(160, 45).join("\n").contains("┐help┌"));
+
+    h.press(&["esc", "G", "enter", "/"]);
+    assert!(h.screen(160, 45).join("\n").contains("/▏"));
+    h.press(&["esc"]);
+    let text = h.screen(160, 45).join("\n");
+    assert!(text.contains("┐menu┌") && text.contains("/work"), "{text}");
+
+    h.press(&["tab", "enter"]);
+    assert!(h.screen(160, 45).join("\n").contains("press a key…"));
+    h.press(&["esc"]);
+    let text = h.screen(160, 45).join("\n");
+    assert!(
+        text.contains("┐menu┌") && !text.contains("press a key…"),
+        "{text}"
+    );
+    h.press(&["esc"]);
+    assert!(!menu_open(&mut h));
 }

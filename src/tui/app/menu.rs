@@ -488,7 +488,11 @@ impl App {
             }
             None => first(Action::Help),
         };
-        hints.push((format!("{close} esc"), "close"));
+        let close = match close.as_str() {
+            "esc" | "" => "esc".to_owned(),
+            _ => format!("{close} esc"),
+        };
+        hints.push((close, "close"));
         let mut spans = Vec::new();
         for (k, w) in hints {
             spans.push(Span::styled(k, key));
