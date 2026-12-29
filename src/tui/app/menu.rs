@@ -17,6 +17,10 @@ use crate::model::Kind;
 use crate::setup::resolve_dir;
 use crate::theme;
 use crate::tui::keys::{ACTIONS, Action, Bindings, Key};
+use crate::tui::wordmark;
+
+/// Rows the menu needs besides its title: borders, tabs, the settings, the note and hints.
+const MENU_ROWS: u16 = 2 + 3 + SETTINGS.len() as u16 + 4;
 
 /// What a key does inside an overlay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -511,7 +515,8 @@ impl App {
         let t = &self.theme;
         let header = self.menu_header(area);
         let rows = menu.len() as u16;
-        let wanted_height = header.len() as u16 + 1 + 2 + rows.min(SETTINGS.len() as u16) + 5;
+        let wanted_height = header.len() as u16 + MENU_ROWS - SETTINGS.len() as u16
+            + rows.min(SETTINGS.len() as u16);
         let wanted_width = header.iter().map(Line::width).max().unwrap_or(0).max(64) as u16 + 2;
         let inner = self.overlay_box(buf, area, wanted_width, wanted_height, "menu");
         if inner.is_empty() {
@@ -631,8 +636,14 @@ impl App {
         );
     }
 
-    /// The menu's title lines.
-    fn menu_header(&self, _area: Rect) -> Vec<Line<'static>> {
+    /// The menu's title lines: the wordmark when the window has room for it, otherwise the
+    /// name.
+    fn menu_header(&self, area: Rect) -> Vec<Line<'static>> {
+        let lines = wordmark::lines();
+        let tall = lines.len() as u16 + MENU_ROWS;
+        if area.width >= wordmark::WIDTH + 2 && area.height >= tall {
+            return lines;
+        }
         vec![Line::from(Span::styled(
             "spiscraft",
             Style::new()

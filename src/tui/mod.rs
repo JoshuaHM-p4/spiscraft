@@ -6,6 +6,7 @@ pub mod keys;
 pub mod list;
 mod plot;
 mod table;
+mod wordmark;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

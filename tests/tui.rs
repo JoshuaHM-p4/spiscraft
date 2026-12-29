@@ -603,3 +603,15 @@ fn the_menu_refuses_a_key_another_action_has_and_names_it() {
     assert!(h.selected().starts_with("beta"), "{}", h.selected());
     assert_eq!(Config::load(&h.config_path).0.keys["down"], "n");
 }
+
+#[test]
+fn the_menu_shows_the_wordmark_only_when_the_window_is_wide_enough() {
+    let mut h = harness(three_projects(), Config::default());
+    h.press(&["m"]);
+    let wide = h.screen(160, 45).join("\n");
+    assert!(wide.contains("▄▄▄▄▄"), "{wide}");
+    assert!(!wide.contains(" spiscraft "), "{wide}");
+    let narrow = h.screen(140, 45).join("\n");
+    assert!(narrow.contains(" spiscraft "), "{narrow}");
+    assert!(!narrow.contains("▄▄▄▄▄"), "{narrow}");
+}
