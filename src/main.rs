@@ -11,6 +11,8 @@ use projwatch::history::{self, Baseline, baseline_at, home_dir};
 use projwatch::model::{Snapshot, unix_now};
 use projwatch::scan::{Progress, resolve_root, scan};
 
+mod tui;
+
 const SIZE_NOTE: &str = "Sizes are listed file sizes in MiB and GiB, counted like `du`. \
 On btrfs with compression they can be larger than the space the files take on disk.";
 
@@ -71,9 +73,7 @@ fn run(cli: Cli) -> Result<()> {
     let root = resolve_root(&root)?;
     let history_path = history::default_path()?;
     match cli.command {
-        None => {
-            bail!("the terminal UI is not available yet; use `projwatch scan` or `projwatch diff`")
-        }
+        None => tui::run(root, history_path),
         Some(Command::Scan { quiet }) => scan_command(&root, &history_path, quiet),
         Some(Command::Diff { since }) => diff_command(&root, &history_path, since),
     }
