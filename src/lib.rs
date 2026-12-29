@@ -5,3 +5,4 @@ pub mod format;
 pub mod history;
 pub mod model;
 pub mod scan;
+pub mod theme;
