@@ -1,0 +1,8 @@
+[Unit]
+Description=Record disk usage of projects (projwatch)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.cargo/bin/projwatch scan --quiet
+Nice=19
+IOSchedulingClass=idle
