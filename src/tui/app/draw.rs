@@ -8,10 +8,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget, Wrap};
 
 use super::mouse::{Hits, Target};
-use super::{App, Overlay, ScanState};
+use super::{App, ChartRows, Overlay, ScanState};
 use crate::charts::{
-    ChartStyle, DivergingBars, Graph, KindsChart, Legend, LegendForm, Meter, Scale, StackedArea,
-    StackedBars, Symbol, Treemap, bar_frame, draw_bar,
+    BarsState, ChartStyle, DivergingBars, Graph, KindsChart, Legend, LegendForm, Meter, Scale,
+    StackedArea, StackedBars, Symbol, Treemap, bar_frame, draw_bar,
 };
 use crate::config::{self, Baseline, Chart, GraphSymbol, Panel};
 use crate::format::{age, delta, local_day, local_time, size};
@@ -534,6 +534,16 @@ impl App {
             Scope::Entry(name) => name.to_owned(),
         };
         let chart = self.config.chart;
+        let shown = Some(ChartRows {
+            chart,
+            source: self.source,
+            entry: entry.clone(),
+            baseline: self.baseline().map(|b| b.taken_at),
+        });
+        // A scroll position kept for other rows could hide rows that fit.
+        if self.bars.0 != shown {
+            self.bars = (shown, BarsState::default());
+        }
         let base = self.baseline();
         let growth = match (chart, self.current(), base) {
             (Chart::Growth, Some(current), Some(base)) => {
@@ -659,13 +669,13 @@ impl App {
                     names: self.config.bar_names,
                     style,
                 };
-                let mut state = self.bars;
+                let mut state = self.bars.1;
                 state.selected = selected;
                 ratatui::widgets::StatefulWidget::render(widget, body, buf, &mut state);
                 for (i, area) in widget.areas(body, &state) {
                     select(area, keys[i]);
                 }
-                self.bars = state;
+                self.bars.1 = state;
             }
             (Chart::Growth, _) => {
                 let growth = match (base, growth) {
@@ -691,7 +701,7 @@ impl App {
                     Scope::All => under_cursor.map(RowId::entry),
                     Scope::Entry(_) => selected_path,
                 };
-                let mut state = self.bars;
+                let mut state = self.bars.1;
                 state.selected = key.and_then(|k| growth.keys.iter().position(|g| g == k));
                 let widget = DivergingBars {
                     rows: &growth.bars,
@@ -701,7 +711,7 @@ impl App {
                 for (i, area) in widget.areas(body, &state) {
                     select(area, &growth.keys[i]);
                 }
-                self.bars = state;
+                self.bars.1 = state;
             }
             (Chart::Age, _) => {
                 let now = self.now;
@@ -739,10 +749,10 @@ impl App {
                     names: self.config.bar_names,
                     style,
                 };
-                let mut state = self.bars;
+                let mut state = self.bars.1;
                 state.selected = at.and_then(|a| ages.buckets.iter().position(|b| b.age == a));
                 ratatui::widgets::StatefulWidget::render(widget, bars_area, buf, &mut state);
-                self.bars = state;
+                self.bars.1 = state;
             }
             (Chart::Kinds, _) => {
                 let now = plot::kinds(current, source, scope, theme);

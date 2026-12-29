@@ -419,6 +419,39 @@ fn selection_beyond_the_first_page_is_scrolled_into_view() {
     assert!(text(&buf, 0).starts_with("project1"));
 }
 
+#[test]
+fn bars_without_a_selection_or_with_room_below_show_from_the_first_entry() {
+    let rows: Vec<BarRow> = (0..10)
+        .map(|i| row(&format!("project{i}"), vec![seg("a", RED, 1)], None))
+        .collect();
+    let bars = |rows| StackedBars {
+        rows,
+        scale: Scale::Each,
+        progress: 1.0,
+        names: false,
+        style: STYLE,
+    };
+    let mut buf = Buffer::empty(Rect::new(0, 0, 30, 6));
+    let mut state = BarsState::new(Some(7));
+    bars(&rows).render(buf.area, &mut buf, &mut state);
+    assert_eq!(state.offset(), 5);
+
+    state.selected = None;
+    bars(&rows).render(buf.area, &mut buf, &mut state);
+    assert_eq!(state.offset(), 0);
+    assert!(text(&buf, 0).starts_with("project0"));
+
+    // The last two rows fit together, so the selection keeps neither out of view.
+    state.selected = Some(7);
+    bars(&rows).render(buf.area, &mut buf, &mut state);
+    state.selected = Some(1);
+    buf.reset();
+    bars(&rows[..2]).render(buf.area, &mut buf, &mut state);
+    assert_eq!(state.offset(), 0);
+    assert!(text(&buf, 0).starts_with("project0"));
+    assert!(text(&buf, 2).starts_with("project1"));
+}
+
 fn cover_count(rects: &[Rect], area: Rect) -> Vec<u32> {
     let mut hits = vec![0; usize::from(area.width) * usize::from(area.height)];
     for rect in rects.iter().filter(|r| !r.is_empty()) {

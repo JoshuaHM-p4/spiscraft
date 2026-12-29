@@ -1021,6 +1021,71 @@ fn the_age_chart_buckets_the_bytes_and_selects_the_cursors_bucket() {
     assert!(chart_selected(&mut h).starts_with("3 to 12 months"));
 }
 
+/// Twenty projects listed p00 to p19 by size, where only p03 grew and p05 shrank since the
+/// baseline, and only p19 was last touched more than a week ago.
+fn twenty_projects() -> Harness {
+    let projects = |p03: u64, p05: u64| -> Vec<Project> {
+        (0..20u64)
+            .map(|i| {
+                let mib = match i {
+                    3 => p03,
+                    5 => p05,
+                    _ => 2000 - 50 * i,
+                };
+                let modified = if i == 19 { NOW - 10 * DAY } else { NOW - HOUR };
+                dated(&format!("p{i:02}"), &[("src", mib, modified)])
+            })
+            .collect()
+    };
+    compared(projects(1350, 1850), projects(1850, 1750))
+}
+
+fn chart_has(h: &mut Harness, start: &str) -> bool {
+    chart_lines(h).iter().any(|l| l.starts_with(start))
+}
+
+#[test]
+fn growth_and_age_open_from_their_first_row_after_the_bars_scrolled() {
+    let mut h = twenty_projects();
+    h.press(&["G"]);
+    assert!(chart_selected(&mut h).starts_with("p19"));
+    assert!(!chart_has(&mut h, "p00"));
+
+    // p19 did not move, so growth selects nothing and shows its ranking from the top.
+    h.press(&["v"]);
+    let chart = chart_lines(&mut h).join("\n");
+    assert!(
+        chart_has(&mut h, "p03") && chart_has(&mut h, "p05"),
+        "{chart}"
+    );
+    assert_eq!(chart_selected(&mut h), "");
+
+    // p19 is in the second bucket, and every bucket fits.
+    h.press(&["v", "v"]);
+    assert!(
+        chart_has(&mut h, "under a week"),
+        "{}",
+        chart_lines(&mut h).join("\n")
+    );
+    assert!(chart_selected(&mut h).starts_with("a week to a month"));
+}
+
+#[test]
+fn the_bars_reopen_from_their_first_row_when_the_selection_fits_there() {
+    let mut h = twenty_projects();
+    h.press(&["G"]);
+    assert!(!chart_has(&mut h, "p00"));
+    h.press(&["V"]);
+    assert_eq!(chart_title(&mut h), "chart · treemap · all projects");
+    h.press(&["g", "g", "j", "j", "j", "v"]);
+    assert!(chart_selected(&mut h).starts_with("p03"));
+    assert!(
+        chart_has(&mut h, "p00"),
+        "{}",
+        chart_lines(&mut h).join("\n")
+    );
+}
+
 /// The left column at 160 columns: the disk, chart and agents panels.
 const LEFT: std::ops::Range<u16> = 0..72;
 /// The right column at 160 columns: the list.

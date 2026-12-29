@@ -115,14 +115,25 @@ pub struct App {
     animation: Animation,
     /// The time of the last tick.
     clock: Option<Instant>,
-    /// Selection and scroll of the chart's rows.
-    bars: BarsState,
+    /// Selection and scroll of the chart's rows, and which rows they are.
+    bars: (Option<ChartRows>, BarsState),
     /// The clickable regions of the last frame.
     hits: mouse::Hits,
     /// A problem to show in the footer until the next key.
     status: Option<String>,
     now: i64,
     utc_offset: i32,
+}
+
+/// What decides the rows a chart shows.
+#[derive(PartialEq, Eq)]
+struct ChartRows {
+    chart: Chart,
+    source: Source,
+    /// The entry the chart covers, or `None` for all of them.
+    entry: Option<String>,
+    /// When the baseline was taken.
+    baseline: Option<i64>,
 }
 
 /// Where the user is in one source's list.
@@ -165,7 +176,7 @@ impl App {
             scan: ScanState::Idle,
             animation: Animation::Settled,
             clock: None,
-            bars: BarsState::default(),
+            bars: Default::default(),
             hits: mouse::Hits::default(),
             status: None,
             now: setup.now,

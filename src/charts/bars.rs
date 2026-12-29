@@ -416,10 +416,10 @@ fn entry_height(row: &BarRow) -> u16 {
 }
 
 /// How many entries of `heights` lines fit whole in `height` lines.
-fn fitting(heights: &[u16], height: u16) -> usize {
+fn fitting<'a>(heights: impl IntoIterator<Item = &'a u16>, height: u16) -> usize {
     let mut used = 0u16;
     heights
-        .iter()
+        .into_iter()
         .take_while(|&&h| {
             used = h.saturating_add(used);
             used <= height
@@ -427,24 +427,29 @@ fn fitting(heights: &[u16], height: u16) -> usize {
         .count()
 }
 
-/// Keeps the selection inside the entries, which are `heights` lines tall, and scrolls so
-/// that it shows whole in `height` lines.
+/// Keeps the selection inside the entries, which are `heights` lines tall, and scrolls only
+/// as far as shows it whole in `height` lines. Without a selection the entries show from the
+/// first, and no entry is scrolled out above while there is room for it below.
 pub(super) fn scroll(state: &mut BarsState, heights: &[u16], height: u16) {
     let len = heights.len();
     state.selected = state
         .selected
         .map(|s| s.min(len.saturating_sub(1)))
         .filter(|_| len > 0);
-    state.offset = state.offset.min(len.saturating_sub(1));
-    if let Some(selected) = state.selected {
-        state.offset = state.offset.min(selected);
-        while state.offset < selected
-            && fitting(&heights[state.offset..=selected], height) <= selected - state.offset
-        {
-            state.offset += 1;
+    let last = len - fitting(heights.iter().rev(), height);
+    state.offset = match state.selected {
+        None => 0,
+        Some(selected) => {
+            let mut offset = state.offset.min(selected).min(last);
+            while offset < selected
+                && fitting(&heights[offset..=selected], height) <= selected - offset
+            {
+                offset += 1;
+            }
+            offset
         }
-    }
-    state.page = fitting(&heights[state.offset.min(len)..], height);
+    };
+    state.page = fitting(&heights[state.offset..], height);
 }
 
 /// The area each entry of `heights` lines takes in `area` from the state's offset, by index,
