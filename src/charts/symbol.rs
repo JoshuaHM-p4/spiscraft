@@ -36,7 +36,7 @@ const BRAILLE_BAR: BarGlyphs = BarGlyphs {
     fill: &[" ", "⡇", "⣿"],
     track: "⠤",
     hatch: "⡜",
-    marker: ["⡇", "⢸"],
+    marker: ["▏", "▕"],
 };
 
 const BLOCK_BAR: BarGlyphs = BarGlyphs {
