@@ -1,11 +1,11 @@
 //! Every chart with made-up data.
 //!
 //! `cargo run --example charts_demo` runs it full screen. Keys: 1-6 chart,
-//! t palette, space replay, z scale, up/down select, q quit.
+//! t palette, g symbol, space replay, z scale, up/down select, q quit.
 //!
-//! `cargo run --example charts_demo -- --dump <chart> <width> <height> [progress] [palette]`
+//! `cargo run --example charts_demo -- --dump <chart> <width> <height> [progress] [palette] [symbol]`
 //! prints one frame as ANSI text. Charts: bars kinds area treemap meter graph
-//! (or 1-6). Palettes: dark light ansi.
+//! (or 1-6). Palettes: dark light ansi. Symbols: braille block tty.
 
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
@@ -32,6 +32,11 @@ const FRAME: Duration = Duration::from_millis(33);
 const CHARTS: [&str; 6] = ["bars", "kinds", "area", "treemap", "meter", "graph"];
 const SUPERSCRIPTS: [&str; 6] = ["¹", "²", "³", "⁴", "⁵", "⁶"];
 const KINDS: [&str; 7] = ["source", "build", "deps", "git", "models", "cache", "agent"];
+const SYMBOLS: [(Symbol, &str); 3] = [
+    (Symbol::Braille, "braille"),
+    (Symbol::Block, "block"),
+    (Symbol::Tty, "tty"),
+];
 
 type Sizes = &'static [(usize, u64)];
 
@@ -308,6 +313,8 @@ fn history() -> Vec<Sample> {
 struct App {
     chart: usize,
     palette: usize,
+    /// Index into [`SYMBOLS`].
+    symbol: usize,
     scale: Scale,
     started: Option<Instant>,
     progress: f32,
@@ -322,7 +329,11 @@ impl App {
 
 fn draw(app: &mut App, area: Rect, buf: &mut Buffer) {
     let palette = &PALETTES[app.palette];
-    let style = palette.style;
+    let (symbol, symbol_name) = SYMBOLS[app.symbol];
+    let style = ChartStyle {
+        symbol,
+        ..palette.style
+    };
     buf.set_style(area, Style::new().bg(palette.bg).fg(style.fg));
     let header = u16::from(area.height >= 3);
     let footer = u16::from(area.height >= 10);
@@ -353,7 +364,7 @@ fn draw(app: &mut App, area: Rect, buf: &mut Buffer) {
         Scale::Shared => "shared",
     };
     let status = Line::styled(
-        format!(" {} · {scale} ", palette.name),
+        format!(" {} · {symbol_name} · {scale} ", palette.name),
         Style::new().fg(style.inactive),
     );
     let mut room = usize::from(top.width).saturating_sub(tabs.width());
@@ -375,6 +386,7 @@ fn draw(app: &mut App, area: Rect, buf: &mut Buffer) {
     let keys = [
         ("1-6", "chart"),
         ("t", "palette"),
+        ("g", "symbol"),
         ("space", "replay"),
         ("z", "scale"),
         ("↑↓", "select"),
@@ -667,9 +679,15 @@ fn parse_palette(arg: &str) -> Option<usize> {
     })
 }
 
+fn parse_symbol(arg: &str) -> Option<usize> {
+    SYMBOLS.iter().position(|(_, name)| *name == arg)
+}
+
 fn dump(args: &[String]) -> Result<(), String> {
-    let usage =
-        || "usage: charts_demo --dump <chart> <width> <height> [progress] [palette]".to_string();
+    let usage = || {
+        "usage: charts_demo --dump <chart> <width> <height> [progress] [palette] [symbol]"
+            .to_string()
+    };
     let [chart, width, height, rest @ ..] = args else {
         return Err(usage());
     };
@@ -685,9 +703,14 @@ fn dump(args: &[String]) -> Result<(), String> {
         .get(1)
         .map_or(Some(0), |p| parse_palette(p))
         .ok_or_else(usage)?;
+    let symbol = rest
+        .get(2)
+        .map_or(Some(0), |s| parse_symbol(s))
+        .ok_or_else(usage)?;
     let mut app = App {
         chart,
         palette,
+        symbol,
         scale: Scale::Each,
         started: None,
         progress,
@@ -704,6 +727,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
     let mut app = App {
         chart: 0,
         palette: 0,
+        symbol: 0,
         scale: Scale::Each,
         started: Some(Instant::now()),
         progress: 0.0,
@@ -740,6 +764,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
             KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
             KeyCode::Char(c @ '1'..='6') => app.chart = usize::from(c as u8 - b'1'),
             KeyCode::Char('t') => app.palette = (app.palette + 1) % PALETTES.len(),
+            KeyCode::Char('g') => app.symbol = (app.symbol + 1) % SYMBOLS.len(),
             KeyCode::Char('z') => {
                 app.scale = match app.scale {
                     Scale::Each => Scale::Shared,
