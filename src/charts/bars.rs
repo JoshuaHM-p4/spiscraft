@@ -3,6 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::StatefulWidget;
 
+use super::symbol::step;
 use super::{ChartStyle, Segment, blend, clamp_progress, clip, put, text_width};
 
 /// The picture at the baseline, present only when the size changed since then.
@@ -200,7 +201,7 @@ fn eighths(value: f64, full: u64, cells: u32) -> u32 {
 }
 
 /// Rounds cumulative ends so the pieces add up to the rounded total.
-fn layout<'a>(
+pub(super) fn layout<'a>(
     items: impl Iterator<Item = (&'a str, Color, f64)>,
     full: u64,
     cells: u32,
@@ -228,42 +229,15 @@ fn layout<'a>(
 /// after the marker, or is left out when it no longer fits.
 pub fn draw_bar(buf: &mut Buffer, frame: &BarFrame, area: Rect, style: &ChartStyle, names: bool) {
     let glyphs = style.symbol.bar();
-    let step = glyphs.step();
+    let step = step(glyphs.fill);
     let snap = |eighths: u32| (eighths + step / 2) / step * step;
     let rows = area.top()..area.bottom();
-    for y in rows.clone() {
-        for x in area.left()..area.right() {
-            buf[(x, y)].set_symbol(glyphs.track).set_fg(style.inactive);
-        }
-    }
+    draw_track(buf, area, style);
     if !frame.visible {
         return;
     }
-    let ends: Vec<u32> = frame
-        .pieces
-        .iter()
-        .scan(0, |end, piece| {
-            *end += piece.eighths;
-            Some(snap(*end))
-        })
-        .collect();
+    let ends = fill_bar(buf, &frame.pieces, area, style, Toward::Right);
     let piece_at = |pos: u32| ends.iter().position(|&end| end > pos);
-    for c in 0..area.width {
-        let start = u32::from(c) * 8;
-        let Some(k) = piece_at(start) else { break };
-        let filled = ends[k].min(start + 8) - start;
-        let right = (filled < 8 && style.symbol.shares_cells())
-            .then(|| piece_at(start + 7))
-            .flatten();
-        for y in rows.clone() {
-            let cell = &mut buf[(area.x + c, y)];
-            cell.set_symbol(glyphs.fill[(filled / step) as usize])
-                .set_fg(frame.pieces[k].color);
-            if let Some(right) = right {
-                cell.set_bg(frame.pieces[right].color);
-            }
-        }
-    }
     let ghost = frame.ghost.map(|ghost| match ghost {
         Ghost::Grew { at } => Ghost::Grew { at: snap(at) },
         Ghost::Shrank { from, to } => Ghost::Shrank {
@@ -330,6 +304,72 @@ pub fn draw_bar(buf: &mut Buffer, frame: &BarFrame, area: Rect, style: &ChartSty
     }
 }
 
+/// Which way a bar grows from the edge it starts at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Toward {
+    /// From the left edge.
+    Right,
+    /// From the right edge.
+    Left,
+}
+
+/// Draws the dim track a bar fills, over every row of `area`.
+pub(super) fn draw_track(buf: &mut Buffer, area: Rect, style: &ChartStyle) {
+    let track = style.symbol.bar().track;
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            buf[(x, y)].set_symbol(track).set_fg(style.inactive);
+        }
+    }
+}
+
+/// Draws `pieces` on every row of `area`, from the edge `toward` starts at, each length
+/// rounded to the step of the symbol's fill that way. Returns where each piece ends, in
+/// eighths of a cell from that edge.
+pub(super) fn fill_bar(
+    buf: &mut Buffer,
+    pieces: &[BarPiece],
+    area: Rect,
+    style: &ChartStyle,
+    toward: Toward,
+) -> Vec<u32> {
+    let glyphs = style.symbol.bar();
+    let fill = match toward {
+        Toward::Right => glyphs.fill,
+        Toward::Left => glyphs.fill_right,
+    };
+    let step = step(fill);
+    let ends: Vec<u32> = pieces
+        .iter()
+        .scan(0, |end, piece| {
+            *end += piece.eighths;
+            Some((*end + step / 2) / step * step)
+        })
+        .collect();
+    let piece_at = |pos: u32| ends.iter().position(|&end| end > pos);
+    for c in 0..area.width {
+        let start = u32::from(c) * 8;
+        let Some(k) = piece_at(start) else { break };
+        let filled = ends[k].min(start + 8) - start;
+        let beyond = (filled < 8 && style.symbol.shares_cells())
+            .then(|| piece_at(start + 7))
+            .flatten();
+        let x = match toward {
+            Toward::Right => area.x + c,
+            Toward::Left => area.right() - 1 - c,
+        };
+        for y in area.top()..area.bottom() {
+            let cell = &mut buf[(x, y)];
+            cell.set_symbol(fill[(filled / step) as usize])
+                .set_fg(pieces[k].color);
+            if let Some(beyond) = beyond {
+                cell.set_bg(pieces[beyond].color);
+            }
+        }
+    }
+    ends
+}
+
 /// One entry per project: the label and size, then a bar of what it is made
 /// of, then the baseline and now timestamps when the size changed.
 #[derive(Clone, Copy, Debug)]
@@ -343,7 +383,8 @@ pub struct StackedBars<'a> {
     pub style: ChartStyle,
 }
 
-/// Selection and scroll position of a [`StackedBars`].
+/// Selection and scroll position of a [`StackedBars`] or a
+/// [`DivergingBars`](super::DivergingBars).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BarsState {
     pub selected: Option<usize>,
@@ -374,14 +415,52 @@ fn entry_height(row: &BarRow) -> u16 {
     if row.then.is_some() { 3 } else { 2 }
 }
 
-fn fitting(rows: &[BarRow], height: u16) -> usize {
-    let mut used = 0;
-    rows.iter()
-        .take_while(|row| {
-            used = entry_height(row).saturating_add(used);
+/// How many entries of `heights` lines fit whole in `height` lines.
+fn fitting(heights: &[u16], height: u16) -> usize {
+    let mut used = 0u16;
+    heights
+        .iter()
+        .take_while(|&&h| {
+            used = h.saturating_add(used);
             used <= height
         })
         .count()
+}
+
+/// Keeps the selection inside the entries, which are `heights` lines tall, and scrolls so
+/// that it shows whole in `height` lines.
+pub(super) fn scroll(state: &mut BarsState, heights: &[u16], height: u16) {
+    let len = heights.len();
+    state.selected = state
+        .selected
+        .map(|s| s.min(len.saturating_sub(1)))
+        .filter(|_| len > 0);
+    state.offset = state.offset.min(len.saturating_sub(1));
+    if let Some(selected) = state.selected {
+        state.offset = state.offset.min(selected);
+        while state.offset < selected
+            && fitting(&heights[state.offset..=selected], height) <= selected - state.offset
+        {
+            state.offset += 1;
+        }
+    }
+    state.page = fitting(&heights[state.offset.min(len)..], height);
+}
+
+/// The area each entry of `heights` lines takes in `area` from the state's offset, by index,
+/// cut at the bottom.
+pub(super) fn entry_areas(heights: &[u16], area: Rect, state: &BarsState) -> Vec<(usize, Rect)> {
+    let mut y = area.y;
+    let mut areas = Vec::new();
+    for (index, &h) in heights.iter().enumerate().skip(state.offset) {
+        if y >= area.bottom() || area.width == 0 {
+            break;
+        }
+        let lines = Rect::new(area.x, y, area.width, h.min(area.bottom() - y));
+        areas.push((index, lines));
+        y += lines.height;
+    }
+    areas
 }
 
 fn full_of(row: &BarRow) -> u64 {
@@ -394,47 +473,27 @@ impl StatefulWidget for StackedBars<'_> {
 
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut BarsState) {
         let area = clip(area, buf);
-        let rows = self.rows;
-        state.selected = state
-            .selected
-            .map(|s| s.min(rows.len().saturating_sub(1)))
-            .filter(|_| !rows.is_empty());
-        state.offset = state.offset.min(rows.len().saturating_sub(1));
-        if let Some(selected) = state.selected {
-            state.offset = state.offset.min(selected);
-            while state.offset < selected
-                && fitting(&rows[state.offset..=selected], area.height) <= selected - state.offset
-            {
-                state.offset += 1;
-            }
-        }
-        state.page = fitting(&rows[state.offset.min(rows.len())..], area.height);
-        if area.is_empty() {
-            return;
-        }
-        let shared = rows.iter().map(full_of).max().unwrap_or(0);
-        let mut y = area.y;
-        for (index, row) in rows.iter().enumerate().skip(state.offset) {
-            if y >= area.bottom() {
-                break;
-            }
+        let heights: Vec<u16> = self.rows.iter().map(entry_height).collect();
+        scroll(state, &heights, area.height);
+        let shared = self.rows.iter().map(full_of).max().unwrap_or(0);
+        for (index, lines) in entry_areas(&heights, area, state) {
+            let row = &self.rows[index];
             let full = match self.scale {
                 Scale::Each => full_of(row),
                 Scale::Shared => shared,
             };
-            let lines = Rect::new(
-                area.x,
-                y,
-                area.width,
-                entry_height(row).min(area.bottom() - y),
-            );
             self.render_entry(row, full, state.selected == Some(index), lines, buf);
-            y += lines.height;
         }
     }
 }
 
 impl StackedBars<'_> {
+    /// Where each entry shown in `area` was drawn by the last render with `state`, by index.
+    pub fn areas(&self, area: Rect, state: &BarsState) -> Vec<(usize, Rect)> {
+        let heights: Vec<u16> = self.rows.iter().map(entry_height).collect();
+        entry_areas(&heights, area, state)
+    }
+
     fn render_entry(&self, row: &BarRow, full: u64, selected: bool, lines: Rect, buf: &mut Buffer) {
         let style = &self.style;
         let then = row.then.as_ref();

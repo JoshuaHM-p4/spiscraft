@@ -4,9 +4,9 @@ use ratatui::style::{Color, Modifier};
 use ratatui::widgets::{StatefulWidget, Widget};
 
 use spiscraft::charts::{
-    BarRow, BarsState, ChartStyle, Graph, KindsChart, Layer, Legend, LegendEntry, LegendForm,
-    Meter, Sample, Scale, Segment, StackedArea, StackedBars, Symbol, Then, Treemap, TreemapNode,
-    bar_frame, squarify,
+    BarRow, BarsState, ChartStyle, DivergingBars, DivergingRow, Graph, KindsChart, Layer, Legend,
+    LegendEntry, LegendForm, Meter, Sample, Scale, Segment, StackedArea, StackedBars, Symbol, Then,
+    Treemap, TreemapNode, bar_frame, squarify,
 };
 
 const RED: Color = Color::Rgb(220, 40, 40);
@@ -872,5 +872,115 @@ fn widgets_stay_inside_tiny_areas() {
                 }
             }
         }
+    }
+}
+
+fn diverging(label: &str, grew: bool, grown: Vec<Segment>, shrunk: Vec<Segment>) -> DivergingRow {
+    DivergingRow {
+        label: label.into(),
+        delta_text: if grew { "+2 B" } else { "-2 B" }.into(),
+        grew,
+        value_text: "4 B".into(),
+        grown,
+        shrunk,
+    }
+}
+
+fn render_diverging(rows: &[DivergingRow], symbol: Symbol, width: u16) -> Buffer {
+    let height = 2 * rows.len() as u16;
+    let mut buf = Buffer::empty(Rect::new(0, 0, width, height));
+    DivergingBars {
+        rows,
+        style: styled(symbol),
+    }
+    .render(buf.area, &mut buf, &mut BarsState::new(Some(0)));
+    buf
+}
+
+/// The colour of each solid cell of row `y`, `None` for the rest.
+fn colours(buf: &Buffer, y: u16) -> Vec<Option<Color>> {
+    (0..buf.area.width).map(|x| solid(&buf[(x, y)])).collect()
+}
+
+fn run(color: Option<Color>, cells: usize) -> Vec<Option<Color>> {
+    vec![color; cells]
+}
+
+#[test]
+fn diverging_bars_start_at_the_left_edge_without_shrinkage() {
+    let rows = [
+        diverging(
+            "a",
+            true,
+            vec![seg("src", RED, 20), seg("dist", BLUE, 10)],
+            vec![],
+        ),
+        diverging("b", true, vec![seg("src", RED, 15)], vec![]),
+    ];
+    let buf = render_diverging(&rows, Symbol::Block, 31);
+    assert_eq!(buf[(0, 1)].symbol(), "│");
+    assert_eq!(
+        colours(&buf, 1),
+        [run(None, 1), run(Some(RED), 20), run(Some(BLUE), 10)].concat()
+    );
+    assert_eq!(
+        colours(&buf, 3),
+        [run(None, 1), run(Some(RED), 15), run(None, 15)].concat()
+    );
+}
+
+#[test]
+fn diverging_bars_put_growth_right_and_shrinkage_left_of_one_shared_axis() {
+    let rows = [
+        diverging("grower", true, vec![seg("src", RED, 30)], vec![]),
+        diverging("shrinker", false, vec![], vec![seg("dist", BLUE, 10)]),
+        diverging(
+            "both",
+            true,
+            vec![seg("deps", GREEN, 15)],
+            vec![seg("dist", BLUE, 5)],
+        ),
+    ];
+    let buf = render_diverging(&rows, Symbol::Block, 41);
+    for y in [1, 3, 5] {
+        assert_eq!(buf[(10, y)].symbol(), "│", "row {y}");
+    }
+    assert_eq!(
+        colours(&buf, 1),
+        [run(None, 11), run(Some(RED), 30)].concat()
+    );
+    assert_eq!(
+        colours(&buf, 3),
+        [run(Some(BLUE), 10), run(None, 31)].concat()
+    );
+    assert_eq!(
+        colours(&buf, 5),
+        [
+            run(None, 5),
+            run(Some(BLUE), 5),
+            run(None, 1),
+            run(Some(GREEN), 15),
+            run(None, 15)
+        ]
+        .concat()
+    );
+    let name = text(&buf, 2);
+    assert!(name.starts_with("shrinker"), "{name}");
+    assert!(name.ends_with("-2 B 4 B"), "{name}");
+    let delta_at = name.chars().count() as u16 - "-2 B 4 B".len() as u16;
+    assert_eq!(buf[(delta_at, 2)].fg, SHRINK);
+    assert_eq!(buf[(delta_at + 5, 2)].fg, INACTIVE);
+    assert_eq!(buf[(delta_at, 0)].fg, GROW);
+    assert_eq!(buf[(0, 0)].bg, STYLE.selected_bg);
+    assert_ne!(buf[(0, 2)].bg, STYLE.selected_bg);
+}
+
+#[test]
+fn diverging_bars_grow_leftward_in_every_symbol() {
+    for (symbol, full) in SYMBOLS {
+        let rows = [diverging("a", false, vec![], vec![seg("dist", BLUE, 4)])];
+        let buf = render_diverging(&rows, symbol, 11);
+        assert_eq!(buf[(10, 1)].symbol(), "│", "{symbol:?}");
+        assert_eq!(glyph_count(&buf, 1, full, BLUE), 10, "{symbol:?}");
     }
 }

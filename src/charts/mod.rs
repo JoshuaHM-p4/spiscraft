@@ -4,6 +4,7 @@
 
 mod area;
 mod bars;
+mod diverging;
 mod graph;
 mod kinds;
 mod legend;
@@ -15,6 +16,7 @@ pub use bars::{
     BarFrame, BarPiece, BarRow, BarsState, Ghost, Scale, StackedBars, Then, bar_frame, draw_bar,
     fade,
 };
+pub use diverging::{DivergingBars, DivergingRow};
 pub use graph::{Graph, Meter};
 pub use kinds::KindsChart;
 pub use legend::{Legend, LegendEntry, LegendForm};

@@ -17,6 +17,9 @@ pub(super) struct BarGlyphs {
     /// A cell filled from the left, indexed by steps. A step is `8 / (len - 1)` eighths of a
     /// cell, and a bar is drawn in whole steps.
     pub fill: &'static [&'static str],
+    /// A cell filled from the right, for a bar that grows leftward, indexed like `fill` with
+    /// its own step.
+    pub fill_right: &'static [&'static str],
     /// The unused part of a bar.
     pub track: &'static str,
     /// What a shrunk bar left.
@@ -25,15 +28,14 @@ pub(super) struct BarGlyphs {
     pub marker: [&'static str; 2],
 }
 
-impl BarGlyphs {
-    /// Eighths of a cell per step.
-    pub fn step(&self) -> u32 {
-        8 / (self.fill.len() as u32 - 1)
-    }
+/// Eighths of a cell per step of `fill`.
+pub(super) fn step(fill: &[&str]) -> u32 {
+    8 / (fill.len() as u32 - 1)
 }
 
 const BRAILLE_BAR: BarGlyphs = BarGlyphs {
     fill: &[" ", "⡇", "⣿"],
+    fill_right: &[" ", "⢸", "⣿"],
     track: "⠤",
     hatch: "⡜",
     marker: ["▏", "▕"],
@@ -41,6 +43,8 @@ const BRAILLE_BAR: BarGlyphs = BarGlyphs {
 
 const BLOCK_BAR: BarGlyphs = BarGlyphs {
     fill: &LEFT_EIGHTHS,
+    // Unicode has right-aligned blocks only for an eighth and a half.
+    fill_right: &[" ", "▐", "█"],
     track: "─",
     hatch: "╱",
     marker: ["▏", "▕"],
@@ -48,6 +52,7 @@ const BLOCK_BAR: BarGlyphs = BarGlyphs {
 
 const TTY_BAR: BarGlyphs = BarGlyphs {
     fill: &[" ", "■"],
+    fill_right: &[" ", "■"],
     track: "·",
     hatch: "/",
     marker: ["│", "│"],

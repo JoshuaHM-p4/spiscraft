@@ -1,11 +1,11 @@
 //! Every chart with made-up data.
 //!
-//! `cargo run --example charts_demo` runs it full screen. Keys: 1-6 chart,
+//! `cargo run --example charts_demo` runs it full screen. Keys: 1-7 chart,
 //! t palette, g symbol, space replay, z scale, up/down select, q quit.
 //!
 //! `cargo run --example charts_demo -- --dump <chart> <width> <height> [progress] [palette] [symbol]`
 //! prints one frame as ANSI text. Charts: bars kinds area treemap meter graph
-//! (or 1-6). Palettes: dark light ansi. Symbols: braille block tty.
+//! growth (or 1-7). Palettes: dark light ansi. Symbols: braille block tty.
 
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
@@ -19,8 +19,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, StatefulWidget, Widget};
 
 use spiscraft::charts::{
-    BarRow, BarsState, ChartStyle, Graph, KindsChart, Layer, Legend, LegendEntry, LegendForm,
-    Meter, Sample, Scale, Segment, StackedArea, StackedBars, Symbol, Then, Treemap, TreemapNode,
+    BarRow, BarsState, ChartStyle, DivergingBars, DivergingRow, Graph, KindsChart, Layer, Legend,
+    LegendEntry, LegendForm, Meter, Sample, Scale, Segment, StackedArea, StackedBars, Symbol, Then,
+    Treemap, TreemapNode,
 };
 
 const MIB: u64 = 1 << 20;
@@ -29,8 +30,10 @@ const NOW: i64 = 1_798_620_902;
 const ANIMATION: Duration = Duration::from_millis(1600);
 const FRAME: Duration = Duration::from_millis(33);
 
-const CHARTS: [&str; 6] = ["bars", "kinds", "area", "treemap", "meter", "graph"];
-const SUPERSCRIPTS: [&str; 6] = ["¹", "²", "³", "⁴", "⁵", "⁶"];
+const CHARTS: [&str; 7] = [
+    "bars", "kinds", "area", "treemap", "meter", "graph", "growth",
+];
+const SUPERSCRIPTS: [&str; 7] = ["¹", "²", "³", "⁴", "⁵", "⁶", "⁷"];
 const KINDS: [&str; 7] = ["source", "build", "deps", "git", "models", "cache", "agent"];
 const SYMBOLS: [(Symbol, &str); 3] = [
     (Symbol::Braille, "braille"),
@@ -277,6 +280,61 @@ fn bar_rows(palette: &Palette) -> Vec<BarRow> {
         .collect()
 }
 
+/// The projects that changed, largest change first: each kind that grew on one side and
+/// each kind that shrank on the other.
+fn growth_rows(palette: &Palette) -> Vec<DivergingRow> {
+    let mut changed: Vec<(&Project, i64)> = PROJECTS
+        .iter()
+        .filter_map(|p| {
+            let then = p.then?;
+            Some((p, total(p.now) as i64 - total(then) as i64))
+        })
+        .collect();
+    changed.sort_by_key(|&(_, change)| std::cmp::Reverse(change.unsigned_abs()));
+    changed
+        .into_iter()
+        .map(|(project, change)| {
+            let then = project.then.unwrap_or_default();
+            let size = |sizes: Sizes, kind: usize| {
+                sizes
+                    .iter()
+                    .filter(|s| s.0 == kind)
+                    .map(|s| s.1)
+                    .sum::<u64>()
+            };
+            let side = |grew: bool| {
+                (0..KINDS.len())
+                    .filter_map(|kind| {
+                        let (now, old) = (size(project.now, kind), size(then, kind));
+                        let moved = if grew {
+                            now.checked_sub(old)
+                        } else {
+                            old.checked_sub(now)
+                        };
+                        moved.filter(|&m| m > 0).map(|value| Segment {
+                            name: KINDS[kind].into(),
+                            color: palette.kinds[kind],
+                            value,
+                        })
+                    })
+                    .collect()
+            };
+            DivergingRow {
+                label: project.name.into(),
+                delta_text: format!(
+                    "{}{}",
+                    if change >= 0 { '+' } else { '-' },
+                    human(change.unsigned_abs())
+                ),
+                grew: change >= 0,
+                value_text: human(total(project.now)),
+                grown: side(true),
+                shrunk: side(false),
+            }
+        })
+        .collect()
+}
+
 /// Projects with their own layer in the area chart; the rest share one.
 const LAYERED: usize = 6;
 
@@ -384,7 +442,7 @@ fn draw(app: &mut App, area: Rect, buf: &mut Buffer) {
         status.render(Rect::new(top.right() - width, top.y, width, 1), buf);
     }
     let keys = [
-        ("1-6", "chart"),
+        ("1-7", "chart"),
         ("t", "palette"),
         ("g", "symbol"),
         ("space", "replay"),
@@ -521,7 +579,18 @@ fn draw(app: &mut App, area: Rect, buf: &mut Buffer) {
             .render(inner, buf);
         }
         4 => draw_meters(&projects, style, inner, buf),
-        _ => draw_graphs(style, inner, buf),
+        5 => draw_graphs(style, inner, buf),
+        _ => {
+            let legend = Legend {
+                entries: &kind_legend,
+                form: LegendForm::Compact,
+                style,
+            };
+            let [chart, keys] = with_legend(&legend, inner);
+            let rows = growth_rows(palette);
+            DivergingBars { rows: &rows, style }.render(chart, buf, &mut app.bars);
+            legend.render(keys, buf);
+        }
     }
 }
 
@@ -665,7 +734,7 @@ fn parse_chart(arg: &str) -> Option<usize> {
     CHARTS.iter().position(|c| *c == arg).or_else(|| {
         arg.parse::<usize>()
             .ok()
-            .filter(|n| (1..=6).contains(n))
+            .filter(|n| (1..=CHARTS.len()).contains(n))
             .map(|n| n - 1)
     })
 }
@@ -762,7 +831,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
         let selected = app.selected();
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-            KeyCode::Char(c @ '1'..='6') => app.chart = usize::from(c as u8 - b'1'),
+            KeyCode::Char(c @ '1'..='7') => app.chart = usize::from(c as u8 - b'1'),
             KeyCode::Char('t') => app.palette = (app.palette + 1) % PALETTES.len(),
             KeyCode::Char('g') => app.symbol = (app.symbol + 1) % SYMBOLS.len(),
             KeyCode::Char('z') => {
