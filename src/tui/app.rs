@@ -5,22 +5,17 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use ratatui::Frame;
 use ratatui::crossterm::event::KeyEvent;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType};
 
 use super::keys::{Action, Bindings, GG, Key};
 use super::list::{self, Fold, ListOptions, Row, RowId, Shape, Sort, Source};
-use super::table;
-use crate::charts::ChartStyle;
-use crate::config::{Baseline, Config};
+use crate::config::{Baseline, Config, Panel, SPLIT};
 use crate::diff::{Diff, diff};
 use crate::history::baseline_at;
 use crate::model::Snapshot;
 use crate::theme::Theme;
+
+mod draw;
 
 const DAY: i64 = 86_400;
 
@@ -87,6 +82,8 @@ pub struct App {
     /// List rows that fit in the last frame, for paging.
     page: usize,
     scan: ScanState,
+    /// A problem to show in the footer until the next key.
+    status: Option<String>,
     now: i64,
     utc_offset: i32,
 }
@@ -126,6 +123,7 @@ impl App {
             reverse: false,
             page: 10,
             scan: ScanState::Idle,
+            status: None,
             now: setup.now,
             utc_offset: setup.utc_offset,
         };
@@ -208,6 +206,7 @@ impl App {
     }
 
     pub fn handle_key(&mut self, event: KeyEvent) -> Option<Effect> {
+        self.status = None;
         let key = Key::from_event(event);
         let action = self.bindings.action(key);
         if action.is_none() && key == GG && self.bindings.gg() {
@@ -243,11 +242,33 @@ impl App {
                 self.config.baseline = all[at.map_or(0, |i| (i + 1) % all.len())];
                 self.compare();
             }
+            Action::Disk => self.toggle_panel(Panel::Disk),
+            Action::Chart => self.toggle_panel(Panel::Chart),
+            Action::Agents => self.toggle_panel(Panel::Agents),
+            Action::Projects => self.toggle_panel(Panel::Projects),
+            Action::Narrow => {
+                self.config.split = self.config.split.saturating_sub(5).max(*SPLIT.start())
+            }
+            Action::Widen => self.config.split = (self.config.split + 5).min(*SPLIT.end()),
             Action::Rescan => return Some(Effect::Rescan),
             Action::Quit => return Some(self.quit()),
             _ => {}
         }
         None
+    }
+
+    fn toggle_panel(&mut self, panel: Panel) {
+        let hidden = &mut self.config.hidden_panels;
+        match hidden.iter().position(|&p| p == panel) {
+            Some(at) => {
+                hidden.remove(at);
+            }
+            None => hidden.push(panel),
+        }
+    }
+
+    fn shown(&self, panel: Panel) -> bool {
+        !self.config.hidden_panels.contains(&panel)
     }
 
     fn view(&self) -> &View {
@@ -375,86 +396,5 @@ impl App {
             .flatten()
             .map(|e| format!("{e:#}"));
         Effect::Quit { save_error }
-    }
-
-    pub fn draw(&mut self, frame: &mut Frame) {
-        let [body, footer] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
-        let theme = &self.theme;
-        let block = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(theme.projects_box))
-            .title(Span::styled("projects", Style::new().fg(theme.title)));
-        let inner = block.inner(body);
-        frame.render_widget(block, body);
-        let rows = self.rows();
-        let selected = self.cursor(&rows);
-        let look = table::Look {
-            theme: &self.theme,
-            chart: chart_style(&self.theme),
-            tree: self.config.tree,
-            now: self.now,
-            utc_offset: self.utc_offset,
-        };
-        let mut offset = self.views[self.source as usize].offset;
-        self.page = table::draw(
-            frame.buffer_mut(),
-            inner,
-            &rows,
-            selected,
-            &mut offset,
-            &look,
-        );
-        self.view_mut().offset = offset;
-        self.draw_footer(frame, footer);
-    }
-
-    fn draw_footer(&self, frame: &mut Frame, area: Rect) {
-        let theme = &self.theme;
-        let mut spans = Vec::new();
-        for (action, word) in [
-            (Action::Down, "down"),
-            (Action::Up, "up"),
-            (Action::In, "in"),
-            (Action::Out, "out"),
-            (Action::Tree, "tree"),
-            (Action::Sort, "sort"),
-            (Action::Baseline, "baseline"),
-            (Action::Rescan, "rescan"),
-            (Action::Quit, "quit"),
-        ] {
-            if let Some(key) = self.bindings.first(action) {
-                spans.push(Span::styled(
-                    key,
-                    Style::new().fg(theme.hi_fg).add_modifier(Modifier::BOLD),
-                ));
-                spans.push(Span::styled(
-                    format!(" {word}  "),
-                    Style::new().fg(theme.inactive_fg),
-                ));
-            }
-        }
-        let warnings = self.warnings.len() + self.key_warnings.len();
-        if warnings > 0 {
-            spans.push(Span::styled(
-                format!("{warnings} warning{}", if warnings == 1 { "" } else { "s" }),
-                Style::new().fg(theme.grow),
-            ));
-        }
-        frame.render_widget(Line::from(spans), area);
-    }
-}
-
-/// The chart colours of `theme`.
-fn chart_style(theme: &Theme) -> ChartStyle {
-    ChartStyle {
-        fg: theme.main_fg,
-        inactive: theme.inactive_fg,
-        title: theme.title,
-        selected_bg: theme.selected_bg,
-        selected_fg: theme.selected_fg,
-        grow: theme.grow,
-        shrink: theme.shrink,
-        meter: [theme.meter_start, theme.meter_mid, theme.meter_end],
     }
 }

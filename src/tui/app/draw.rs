@@ -1,0 +1,700 @@
+//! Draws the app: btop-style panels, the footer and the overlays.
+
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Paragraph, Widget, Wrap};
+
+use super::{App, ScanState};
+use crate::charts::{BrailleGraph, ChartStyle, Meter};
+use crate::config::{Baseline, Panel};
+use crate::format::{age, delta, size};
+use crate::model::{GIB, Project, Snapshot};
+use crate::theme::Theme;
+use crate::tui::keys::Action;
+use crate::tui::list::Source;
+use crate::tui::table;
+
+/// Two columns from this width.
+const WIDE: u16 = 100;
+/// One column from this width and [`TALL`] rows; below, the list alone.
+const NARROW: u16 = 70;
+const TALL: u16 = 16;
+
+/// Where each panel goes. A panel that is hidden or does not fit is `None`.
+#[derive(Default)]
+struct Areas {
+    disk: Option<Rect>,
+    chart: Option<Rect>,
+    agents: Option<Rect>,
+    projects: Option<Rect>,
+    /// Every panel this size can show is hidden.
+    hint: Option<Rect>,
+    footer: Option<Rect>,
+}
+
+/// The chart colours of `theme`.
+pub(super) fn chart_style(theme: &Theme) -> ChartStyle {
+    ChartStyle {
+        fg: theme.main_fg,
+        inactive: theme.inactive_fg,
+        title: theme.title,
+        selected_bg: theme.selected_bg,
+        selected_fg: theme.selected_fg,
+        grow: theme.grow,
+        shrink: theme.shrink,
+        meter: [theme.meter_start, theme.meter_mid, theme.meter_end],
+    }
+}
+
+fn width(spans: &[Span]) -> u16 {
+    let w: usize = spans.iter().map(Span::width).sum();
+    u16::try_from(w).unwrap_or(u16::MAX)
+}
+
+/// The rounded box of a panel with its titles in the borders, btop style. Each title group
+/// sits between `┐` and `┌` on the top border and between `┘` and `└` on the bottom one.
+/// Groups that do not fit are left out, the right ones first. Returns the inside.
+struct PanelBox {
+    color: Color,
+    top_left: Vec<Vec<Span<'static>>>,
+    top_right: Vec<Vec<Span<'static>>>,
+    bottom_left: Vec<Vec<Span<'static>>>,
+    bottom_right: Vec<Vec<Span<'static>>>,
+}
+
+impl PanelBox {
+    fn new(color: Color) -> PanelBox {
+        PanelBox {
+            color,
+            top_left: Vec::new(),
+            top_right: Vec::new(),
+            bottom_left: Vec::new(),
+            bottom_right: Vec::new(),
+        }
+    }
+
+    fn draw(self, buf: &mut Buffer, area: Rect) -> Rect {
+        let area = area.intersection(buf.area);
+        if area.width < 2 || area.height < 2 {
+            return Rect::new(area.x, area.y, 0, 0);
+        }
+        let line = Style::new().fg(self.color);
+        let (left, right, top, bottom) =
+            (area.left(), area.right() - 1, area.top(), area.bottom() - 1);
+        for x in left..=right {
+            buf[(x, top)].set_symbol("─").set_style(line);
+            buf[(x, bottom)].set_symbol("─").set_style(line);
+        }
+        for y in top..=bottom {
+            buf[(left, y)].set_symbol("│").set_style(line);
+            buf[(right, y)].set_symbol("│").set_style(line);
+        }
+        buf[(left, top)].set_symbol("╭");
+        buf[(right, top)].set_symbol("╮");
+        buf[(left, bottom)].set_symbol("╰");
+        buf[(right, bottom)].set_symbol("╯");
+        let brackets = |down: bool| if down { ("┘", "└") } else { ("┐", "┌") };
+        for (y, groups_left, groups_right, down) in [
+            (top, self.top_left, self.top_right, false),
+            (bottom, self.bottom_left, self.bottom_right, true),
+        ] {
+            let (open, close) = brackets(down);
+            let mut x = left + 2;
+            let mut end = right - 1;
+            for group in groups_left {
+                let w = width(&group) + 2;
+                if x + w > end {
+                    break;
+                }
+                x = put_group(buf, x, y, group, open, close, line) + 1;
+            }
+            for group in groups_right {
+                let w = width(&group) + 2;
+                if end < x + w + 1 {
+                    break;
+                }
+                end -= w;
+                put_group(buf, end, y, group, open, close, line);
+                end -= 1;
+            }
+        }
+        Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2)
+    }
+}
+
+fn put_group(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    group: Vec<Span<'static>>,
+    open: &'static str,
+    close: &'static str,
+    line: Style,
+) -> u16 {
+    let mut spans = vec![Span::styled(open, line)];
+    spans.extend(group);
+    spans.push(Span::styled(close, line));
+    let w = width(&spans);
+    buf.set_line(x, y, &Line::from(spans), w);
+    x + w
+}
+
+/// Writes `spans` from `x` and returns the x after them.
+fn put(buf: &mut Buffer, x: u16, y: u16, spans: Vec<Span<'static>>, max: u16) -> u16 {
+    let line = Line::from(spans);
+    buf.set_line(x, y, &line, max).0
+}
+
+impl App {
+    pub fn draw(&mut self, frame: &mut Frame) {
+        let area = frame.area();
+        if let (Some(bg), true) = (self.theme.main_bg, self.config.theme_background) {
+            frame.buffer_mut().set_style(area, Style::new().bg(bg));
+        }
+        let areas = self.layout(area);
+        let buf = frame.buffer_mut();
+        if areas.footer.is_none() {
+            let text = "spiscraft needs a bigger window";
+            Paragraph::new(text)
+                .style(Style::new().fg(self.theme.main_fg))
+                .wrap(Wrap { trim: true })
+                .render(area, buf);
+            return;
+        }
+        if let Some(rect) = areas.disk {
+            self.draw_disk(buf, rect);
+        }
+        if let Some(rect) = areas.chart {
+            self.draw_chart(buf, rect);
+        }
+        if let Some(rect) = areas.agents {
+            self.draw_agents(buf, rect);
+        }
+        if let Some(rect) = areas.projects {
+            self.draw_projects(buf, rect);
+        }
+        if let Some(rect) = areas.hint {
+            self.draw_hint(buf, rect);
+        }
+        if let Some(rect) = areas.footer {
+            self.draw_footer(buf, rect);
+        }
+    }
+
+    /// Splits the screen. Too small for anything gives no footer and no panels.
+    fn layout(&self, area: Rect) -> Areas {
+        if area.width < 24 || area.height < 4 {
+            return Areas::default();
+        }
+        let [body, footer] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
+        let mut areas = Areas {
+            footer: Some(footer),
+            ..Areas::default()
+        };
+        let shown = |p| self.shown(p);
+        if area.width >= WIDE && area.height >= TALL {
+            let left_panels = [Panel::Disk, Panel::Chart, Panel::Agents];
+            let any_left = left_panels.iter().any(|&p| shown(p));
+            let (left, right) = match (any_left, shown(Panel::Projects)) {
+                (false, false) => {
+                    areas.hint = Some(body);
+                    return areas;
+                }
+                (true, false) => (body, None),
+                (false, true) => (Rect::default(), Some(body)),
+                (true, true) => {
+                    let split = u32::from(self.config.split);
+                    let w = (u32::from(body.width) * split / 100) as u16;
+                    let [l, r] = Layout::horizontal([Constraint::Length(w), Constraint::Fill(1)])
+                        .areas(body);
+                    (l, Some(r))
+                }
+            };
+            areas.projects = right;
+            if any_left {
+                self.stack_left(left, &mut areas);
+            }
+        } else if area.width >= NARROW && area.height >= TALL {
+            let order = [Panel::Projects, Panel::Chart, Panel::Disk];
+            let panels: Vec<Panel> = order.into_iter().filter(|&p| shown(p)).collect();
+            if panels.is_empty() {
+                areas.hint = Some(body);
+                return areas;
+            }
+            let constraints: Vec<Constraint> = panels
+                .iter()
+                .map(|p| match p {
+                    Panel::Projects => Constraint::Fill(3),
+                    Panel::Disk => Constraint::Length(4),
+                    _ => Constraint::Fill(2),
+                })
+                .collect();
+            let rects = Layout::vertical(constraints).split(body);
+            for (panel, rect) in panels.iter().zip(rects.iter()) {
+                *self.slot(&mut areas, *panel) = Some(*rect);
+            }
+        } else if shown(Panel::Projects) {
+            areas.projects = Some(body);
+        } else {
+            areas.hint = Some(body);
+        }
+        areas
+    }
+
+    fn slot<'a>(&self, areas: &'a mut Areas, panel: Panel) -> &'a mut Option<Rect> {
+        match panel {
+            Panel::Disk => &mut areas.disk,
+            Panel::Chart => &mut areas.chart,
+            Panel::Agents => &mut areas.agents,
+            Panel::Projects => &mut areas.projects,
+        }
+    }
+
+    /// Stacks the disk, chart and agents panels in the left column. The chart takes what the
+    /// others leave; without it the agents do, and without both the disk does.
+    fn stack_left(&self, left: Rect, areas: &mut Areas) {
+        let shown = |p| self.shown(p);
+        let disk_height = if left.height >= 36 { 8 } else { 6 };
+        let agents_height = (self.agent_rows_wanted() + 2)
+            .min(left.height * 2 / 5)
+            .max(3);
+        let mut panels = Vec::new();
+        if shown(Panel::Disk) {
+            let fill = !shown(Panel::Chart) && !shown(Panel::Agents);
+            panels.push((
+                Panel::Disk,
+                if fill {
+                    Constraint::Fill(1)
+                } else {
+                    Constraint::Length(disk_height)
+                },
+            ));
+        }
+        if shown(Panel::Chart) {
+            panels.push((Panel::Chart, Constraint::Fill(1)));
+        }
+        if shown(Panel::Agents) {
+            let fill = !shown(Panel::Chart);
+            panels.push((
+                Panel::Agents,
+                if fill {
+                    Constraint::Fill(1)
+                } else {
+                    Constraint::Length(agents_height)
+                },
+            ));
+        }
+        let rects = Layout::vertical(panels.iter().map(|(_, c)| *c)).split(left);
+        for ((panel, _), rect) in panels.iter().zip(rects.iter()) {
+            *self.slot(areas, *panel) = Some(*rect);
+        }
+    }
+
+    /// Rows the agents panel would like inside its box.
+    fn agent_rows_wanted(&self) -> u16 {
+        0
+    }
+
+    /// A panel title whose letter of the panel's key is lit in the theme's hotkey colour.
+    /// When the key is not a letter of the title, it goes before the title.
+    fn hot(&self, word: &str, action: Action, lit: bool) -> Vec<Span<'static>> {
+        let t = &self.theme;
+        let text = if lit {
+            Style::new().fg(t.title).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(t.inactive_fg)
+        };
+        let hot = Style::new().fg(t.hi_fg).add_modifier(Modifier::BOLD);
+        let Some(&key) = self.bindings.keys(action).first() else {
+            return vec![Span::styled(word.to_owned(), text)];
+        };
+        match key.typed().and_then(|c| word.find(c).map(|at| (at, c))) {
+            Some((at, c)) => {
+                let after = at + c.len_utf8();
+                vec![
+                    Span::styled(word[..at].to_owned(), text),
+                    Span::styled(c.to_string(), hot),
+                    Span::styled(word[after..].to_owned(), text),
+                ]
+            }
+            None => vec![
+                Span::styled(key.label(), hot),
+                Span::styled(format!(" {word}"), text),
+            ],
+        }
+    }
+
+    fn plain(&self, text: impl Into<String>, lit: bool) -> Span<'static> {
+        let t = &self.theme;
+        let style = if lit {
+            Style::new().fg(t.title).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(t.inactive_fg)
+        };
+        Span::styled(text.into(), style)
+    }
+
+    fn draw_disk(&self, buf: &mut Buffer, area: Rect) {
+        let t = &self.theme;
+        let mut panel = PanelBox::new(t.disk_box);
+        panel.top_left.push(self.hot("disk", Action::Disk, true));
+        panel
+            .top_right
+            .push(vec![self.plain(self.root.display().to_string(), false)]);
+        let inner = panel.draw(buf, area);
+        let Some(current) = self.current() else {
+            return;
+        };
+        if inner.is_empty() {
+            return;
+        }
+        let dim = Style::new().fg(t.inactive_fg);
+        let main = Style::new().fg(t.main_fg);
+        let total = current.fs_total.max(1);
+        let used = current.fs_total.saturating_sub(current.fs_free);
+        let ratio = used as f64 / total as f64;
+        let percent = format!(" {:>3.0}%", ratio * 100.0);
+        let (x, y, w) = (inner.x, inner.y, inner.width);
+        let mut at = put(buf, x, y, vec![Span::styled("used ", dim)], w);
+        let meter_width = (x + w).saturating_sub(at + 5);
+        Meter {
+            ratio,
+            style: chart_style(t),
+        }
+        .render(Rect::new(at, y, meter_width, 1), buf);
+        at += meter_width;
+        put(buf, at, y, vec![Span::styled(percent, main)], x + w - at);
+
+        let mut free = vec![
+            Span::styled("free ", dim),
+            Span::styled(size(current.fs_free), main),
+            Span::styled(" of ", dim),
+            Span::styled(size(current.fs_total), main),
+        ];
+        if let Some(base) = self.baseline() {
+            let moved = current.fs_free as i64 - base.fs_free as i64;
+            if moved != 0 {
+                let color = if moved > 0 { t.shrink } else { t.grow };
+                free.push(Span::styled(
+                    format!("  {}", delta(moved)),
+                    Style::new().fg(color),
+                ));
+                free.push(Span::styled(
+                    format!(" since {}", self.baseline_label()),
+                    dim,
+                ));
+            }
+        }
+        let rows = inner.height;
+        if rows >= 3 {
+            put(buf, x, y + 1, free, w);
+            self.draw_totals(buf, current, Rect::new(x, y + 2, w, 1));
+        } else if rows == 2 {
+            self.draw_totals(buf, current, Rect::new(x, y + 1, w, 1));
+        }
+        if rows > 3 {
+            let graph = Rect::new(x, y + 3, w, rows - 3);
+            self.draw_free_graph(buf, graph);
+        }
+    }
+
+    /// Free space over this root's snapshots, scaled so its swings show.
+    fn draw_free_graph(&self, buf: &mut Buffer, area: Rect) {
+        let t = &self.theme;
+        if self.snapshots.len() < 2 {
+            let text = "free space over time shows after the next change";
+            buf.set_stringn(
+                area.x,
+                area.y,
+                text,
+                usize::from(area.width),
+                Style::new().fg(t.inactive_fg),
+            );
+            return;
+        }
+        let series: Vec<f64> = self.snapshots.iter().map(|s| s.fs_free as f64).collect();
+        let low = series.iter().copied().fold(f64::INFINITY, f64::min);
+        let high = series.iter().copied().fold(0.0, f64::max);
+        let floor = (low - (high - low).max(GIB as f64)).max(0.0);
+        let shifted: Vec<f64> = series.iter().map(|v| v - floor).collect();
+        BrailleGraph {
+            series: &shifted,
+            max: Some((high - floor) * 1.2),
+            style: chart_style(t),
+        }
+        .render(area, buf);
+    }
+
+    /// `projects 19.1 GiB  agents 9.4 GiB  rebuildable 15.2 GiB`, as many as fit.
+    fn draw_totals(&self, buf: &mut Buffer, current: &Snapshot, area: Rect) {
+        let t = &self.theme;
+        let total = |group: &[Project]| group.iter().map(Project::total).sum::<u64>();
+        let rebuildable = |group: &[Project]| {
+            let items = group.iter().flat_map(|p| &p.items);
+            items
+                .filter(|i| i.kind.rebuildable())
+                .map(|i| i.bytes)
+                .sum::<u64>()
+        };
+        let agents = current.agents.as_deref();
+        let mut parts = vec![("projects", size(total(&current.projects)))];
+        if let Some(agents) = agents {
+            parts.push(("agents", size(total(agents))));
+        }
+        let rebuild = rebuildable(&current.projects) + agents.map_or(0, rebuildable);
+        parts.push(("rebuildable", size(rebuild)));
+        let mut x = area.x;
+        for (name, value) in parts {
+            let spans = vec![
+                Span::styled(format!("{name} "), Style::new().fg(t.inactive_fg)),
+                Span::styled(value, Style::new().fg(t.main_fg)),
+            ];
+            let w = width(&spans);
+            if x + w > area.right() {
+                break;
+            }
+            x = put(buf, x, area.y, spans, w) + 2;
+        }
+    }
+
+    fn draw_chart(&mut self, buf: &mut Buffer, area: Rect) {
+        let mut panel = PanelBox::new(self.theme.chart_box);
+        panel.top_left.push(self.hot("chart", Action::Chart, true));
+        panel.draw(buf, area);
+    }
+
+    fn draw_agents(&self, buf: &mut Buffer, area: Rect) {
+        let mut panel = PanelBox::new(self.theme.agents_box);
+        panel
+            .top_left
+            .push(self.hot("agents", Action::Agents, true));
+        panel.draw(buf, area);
+    }
+
+    fn draw_projects(&mut self, buf: &mut Buffer, area: Rect) {
+        let rows = self.rows();
+        let selected = self.cursor(&rows);
+        let t = &self.theme;
+        let mut panel = PanelBox::new(t.projects_box);
+        let source = self.source;
+        let mut title = self.hot("projects", Action::Projects, source == Source::Projects);
+        title.push(self.plain(" ", false));
+        title.push(self.plain("agents", source == Source::Agents));
+        panel.top_left.push(title);
+        if let (Some(inside), false) = (&self.view().inside, self.config.tree) {
+            panel.top_left.push(vec![self.plain(inside.clone(), true)]);
+        }
+        panel
+            .top_right
+            .push(self.hot("tree", Action::Tree, self.config.tree));
+        let arrow = if self.reverse { " ↑" } else { "" };
+        panel.top_right.push(self.hot(
+            &format!("sort {}{arrow}", self.sort.name()),
+            Action::Sort,
+            true,
+        ));
+        panel.top_right.push(self.hot(
+            &format!("since {}", self.baseline_label()),
+            Action::Baseline,
+            true,
+        ));
+        panel.top_right.reverse();
+        let position = match rows.len() {
+            0 => "0/0".to_owned(),
+            n => format!("{}/{n}", selected + 1),
+        };
+        panel.bottom_left.push(vec![self.plain(position, true)]);
+        panel.bottom_right.push(vec![self.scan_text()]);
+        let inner = panel.draw(buf, area);
+        if let Some(empty) = self.empty_text() {
+            Paragraph::new(empty)
+                .style(Style::new().fg(self.theme.inactive_fg))
+                .wrap(Wrap { trim: true })
+                .render(inner, buf);
+            return;
+        }
+        let look = table::Look {
+            theme: &self.theme,
+            chart: chart_style(&self.theme),
+            tree: self.config.tree,
+            now: self.now,
+            utc_offset: self.utc_offset,
+        };
+        let mut offset = self.view().offset;
+        self.page = table::draw(buf, inner, &rows, selected, &mut offset, &look);
+        self.view_mut().offset = offset;
+    }
+
+    /// What the list says when it has no rows to show.
+    fn empty_text(&self) -> Option<String> {
+        let Some(current) = self.current() else {
+            return Some(match &self.scan {
+                ScanState::Running { .. } => {
+                    format!("Scanning {} for the first time…", self.root.display())
+                }
+                _ => format!("No snapshot of {} yet.", self.root.display()),
+            });
+        };
+        match (self.source, &current.agents) {
+            (Source::Agents, None) => Some(
+                "This snapshot did not measure AI agents. Turn on measure agents in the menu, then rescan."
+                    .to_owned(),
+            ),
+            (Source::Agents, Some(agents)) if agents.is_empty() => {
+                Some("No AI agent storage was found.".to_owned())
+            }
+            (Source::Projects, _) if current.projects.is_empty() => {
+                Some(format!("{} has no folders.", self.root.display()))
+            }
+            _ => None,
+        }
+    }
+
+    fn scan_text(&self) -> Span<'static> {
+        let t = &self.theme;
+        match &self.scan {
+            ScanState::Running { total: 0, .. } => self.plain("scanning", true),
+            ScanState::Running { done, total } => {
+                self.plain(format!("scanning {done} of {total}"), true)
+            }
+            ScanState::Failed(err) => {
+                Span::styled(format!("scan failed: {err}"), Style::new().fg(t.grow))
+            }
+            ScanState::Idle => match self.current() {
+                Some(s) => self.plain(
+                    format!("scanned {} ago", age(self.now - s.last_seen_at)),
+                    false,
+                ),
+                None => self.plain("not scanned", false),
+            },
+        }
+    }
+
+    fn baseline_label(&self) -> &'static str {
+        match self.config.baseline {
+            Baseline::Last => "last scan",
+            Baseline::Day => "1 day",
+            Baseline::Week => "7 days",
+            Baseline::Oldest => "oldest",
+        }
+    }
+
+    fn draw_hint(&self, buf: &mut Buffer, area: Rect) {
+        let t = &self.theme;
+        let mut spans = vec![Span::styled(
+            "Every panel is hidden. Press ",
+            Style::new().fg(t.main_fg),
+        )];
+        let wide = area.width >= WIDE;
+        let panels: &[(Action, &str)] = if wide {
+            &[
+                (Action::Disk, "disk"),
+                (Action::Chart, "chart"),
+                (Action::Agents, "agents"),
+                (Action::Projects, "projects"),
+            ]
+        } else if area.width >= NARROW {
+            &[
+                (Action::Projects, "projects"),
+                (Action::Chart, "chart"),
+                (Action::Disk, "disk"),
+            ]
+        } else {
+            &[(Action::Projects, "projects")]
+        };
+        for (i, (action, name)) in panels.iter().enumerate() {
+            let Some(key) = self.bindings.first(*action) else {
+                continue;
+            };
+            if i > 0 {
+                spans.push(Span::styled(", ", Style::new().fg(t.main_fg)));
+            }
+            spans.push(Span::styled(
+                key,
+                Style::new().fg(t.hi_fg).add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(format!(" {name}"), Style::new().fg(t.main_fg)));
+        }
+        spans.push(Span::styled(
+            " to show them again.",
+            Style::new().fg(t.main_fg),
+        ));
+        let y = area.y + area.height / 2;
+        Paragraph::new(Line::from(spans).centered())
+            .wrap(Wrap { trim: true })
+            .render(Rect::new(area.x, y, area.width, area.bottom() - y), buf);
+    }
+
+    fn draw_footer(&self, buf: &mut Buffer, area: Rect) {
+        let t = &self.theme;
+        let key = Style::new().fg(t.hi_fg).add_modifier(Modifier::BOLD);
+        let word = Style::new().fg(t.inactive_fg);
+        let mut right = Vec::new();
+        if let Some(status) = &self.status {
+            right.push(Span::styled(format!("{status}  "), Style::new().fg(t.grow)));
+        }
+        let warnings = self.warning_count();
+        if warnings > 0 {
+            let s = if warnings == 1 { "" } else { "s" };
+            right.push(Span::styled(
+                format!("{warnings} warning{s}"),
+                Style::new().fg(t.grow),
+            ));
+        }
+        let right_width = width(&right).min(area.width);
+        buf.set_line(
+            area.right() - right_width,
+            area.y,
+            &Line::from(right),
+            right_width,
+        );
+        let room = area.width.saturating_sub(right_width + 2);
+        let mut x = area.x;
+        let move_keys = [
+            self.bindings.first(Action::Down),
+            self.bindings.first(Action::Up),
+        ];
+        let mut hints: Vec<(String, &str)> = Vec::new();
+        if let [Some(down), Some(up)] = move_keys {
+            hints.push((format!("{down}{up}"), "move"));
+        }
+        let other = self.source.other().name();
+        for (action, name) in [
+            (Action::In, "in"),
+            (Action::Out, "out"),
+            (Action::Source, other),
+            (Action::Tree, "tree"),
+            (Action::Sort, "sort"),
+            (Action::NextChart, "chart"),
+            (Action::Baseline, "baseline"),
+            (Action::Rescan, "rescan"),
+            (Action::Menu, "menu"),
+            (Action::Help, "help"),
+            (Action::Quit, "quit"),
+        ] {
+            if let Some(k) = self.bindings.first(action) {
+                hints.push((k, name));
+            }
+        }
+        for (k, name) in hints {
+            let spans = vec![Span::styled(k, key), Span::styled(format!(" {name}"), word)];
+            let w = width(&spans);
+            if x + w > area.x + room {
+                break;
+            }
+            x = put(buf, x, area.y, spans, w) + 2;
+        }
+    }
+
+    fn warning_count(&self) -> usize {
+        self.warnings.len() + self.key_warnings.len()
+    }
+
+    fn baseline(&self) -> Option<&Snapshot> {
+        self.comparison.as_ref().map(|(i, _)| &self.snapshots[*i])
+    }
+}

@@ -409,3 +409,51 @@ fn columns_sit_close_to_the_longest_name_and_names_stop_at_the_cap() {
         cut
     );
 }
+
+const PANELS: [&str; 4] = ["┐disk┌", "┐chart", "┐agents┌", "┐projects"];
+
+/// Which panels the screen shows, by their titles.
+fn panels(h: &mut Harness, width: u16, height: u16) -> Vec<&'static str> {
+    let text = h.screen(width, height).join("\n");
+    PANELS.into_iter().filter(|p| text.contains(p)).collect()
+}
+
+#[test]
+fn each_panel_key_hides_and_shows_its_panel() {
+    let mut h = harness(three_projects(), Config::default());
+    assert_eq!(panels(&mut h, 160, 45), PANELS);
+    for (key, title) in ["d", "c", "a", "p"].into_iter().zip(PANELS) {
+        h.press(&[key]);
+        assert!(
+            !panels(&mut h, 160, 45).contains(&title),
+            "{key} hides {title}"
+        );
+        h.press(&[key]);
+        assert!(
+            panels(&mut h, 160, 45).contains(&title),
+            "{key} shows {title}"
+        );
+    }
+    h.press(&["d", "c", "a", "p"]);
+    assert_eq!(panels(&mut h, 160, 45), Vec::<&str>::new());
+    let text = h.screen(160, 45).join("\n");
+    assert!(
+        text.contains("Press d disk, c chart, a agents, p projects to show them again."),
+        "{text}"
+    );
+}
+
+#[test]
+fn layouts_by_window_size() {
+    let mut h = harness(three_projects(), Config::default());
+    assert_eq!(panels(&mut h, 160, 45), PANELS);
+    assert_eq!(panels(&mut h, 100, 30), PANELS);
+    assert_eq!(panels(&mut h, 80, 24), ["┐disk┌", "┐chart", "┐projects"]);
+    let lines = h.screen(80, 24);
+    let row = |title: &str| find(&lines, title).0;
+    assert!(row("┐projects") < row("┐chart") && row("┐chart") < row("┐disk┌"));
+    assert_eq!(panels(&mut h, 60, 15), ["┐projects"]);
+    assert_eq!(panels(&mut h, 120, 15), ["┐projects"]);
+    assert_eq!(h.screen(1, 1), ["s"]);
+    assert_eq!(h.screen(12, 2)[0].trim_end(), "spiscraft");
+}
