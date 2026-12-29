@@ -314,6 +314,60 @@ fn an_unchanged_scan_updates_last_seen_instead_of_adding() {
     assert_eq!(load(&path).unwrap().snapshots.len(), 2);
 }
 
+#[test]
+fn a_same_size_scan_refreshes_modified_times_and_branches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.jsonl");
+    let mut first = at("/r", 1000);
+    first.agents = Some(vec![project(
+        "Codex",
+        vec![item("~/.codex/sessions", Kind::Sessions, 3 * MIB)],
+    )]);
+    first.projects[0].items[0].modified = 500;
+    let mut second = first.clone();
+    second.taken_at = 2000;
+    second.last_seen_at = 2000;
+    second.projects[0].items[0].modified = 1900;
+    second.projects[0].branch = Some("main".into());
+    second.agents.as_mut().unwrap()[0].items[0].modified = 1950;
+
+    assert!(save(&path, first).unwrap().added);
+    assert!(!save(&path, second).unwrap().added);
+
+    let history = load(&path).unwrap();
+    let snaps = history.of_root("/r");
+    assert_eq!(snaps.len(), 1);
+    let s = snaps[0];
+    assert_eq!((s.taken_at, s.last_seen_at), (1000, 2000));
+    assert_eq!(s.projects[0].modified(), 1900);
+    assert_eq!(s.projects[0].branch.as_deref(), Some("main"));
+    assert_eq!(s.agent("Codex").unwrap().modified(), 1950);
+
+    // Agents measured on one side only is a change.
+    let mut third = at("/r", 1000);
+    third.taken_at = 3000;
+    assert!(save(&path, third).unwrap().added);
+}
+
+#[test]
+fn a_line_from_before_agents_and_modified_times_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.jsonl");
+    let old = r#"{"version":1,"taken_at":100,"last_seen_at":200,"root":"/r","fs_free":10,"fs_total":20,"unreadable":0,"projects":[{"name":"app","items":[{"path":"","kind":"Other","bytes":4096}],"worktrees":[{"path":"wt","main_repo":"/m","bytes":5}]}]}"#;
+    fs::write(&path, format!("{old}\n")).unwrap();
+
+    let history = load(&path).unwrap();
+    assert_eq!(history.corrupt, 0);
+    let s = &history.snapshots[0];
+    assert_eq!(s.agents, None);
+    let app = s.project("app").unwrap();
+    assert_eq!(
+        (app.total(), app.modified(), app.branch.clone()),
+        (4096, 0, None)
+    );
+    assert_eq!(app.worktrees[0].branch, None);
+}
+
 /// A snapshot whose projects never change, with the given free space.
 fn idle(taken_at: i64, fs_free: u64) -> Snapshot {
     let mut s = snapshot(

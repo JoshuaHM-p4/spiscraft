@@ -119,7 +119,7 @@ fn scan_command(root: &Path, history_path: &Path, quiet: bool) -> Result<()> {
             writeln!(out, "No project changed since the snapshot from {ago} ago.")?;
             write_free(&mut out, &snapshot, Some(&previous))?;
         }
-        Some(previous) if previous.projects == snapshot.projects => {
+        Some(previous) if history::same_sizes(&previous, &snapshot) => {
             let ago = age(snapshot.taken_at - previous.taken_at);
             let moved = delta(snapshot.fs_free as i64 - previous.fs_free as i64);
             writeln!(

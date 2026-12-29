@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::model::{MIB, SNAPSHOT_VERSION, Snapshot};
+use crate::model::{MIB, Project, SNAPSHOT_VERSION, Snapshot};
 
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
@@ -68,13 +68,44 @@ pub struct Saved {
     pub corrupt: usize,
 }
 
+/// True when both snapshots hold the same projects and agents, with the same items, kinds,
+/// bytes and worktrees. Modified times and branches are left out: they change without any
+/// change in size.
+pub fn same_sizes(a: &Snapshot, b: &Snapshot) -> bool {
+    same_groups(&a.projects, &b.projects)
+        && match (&a.agents, &b.agents) {
+            (Some(a), Some(b)) => same_groups(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+fn same_groups(a: &[Project], b: &[Project]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.name == b.name
+                && a.worktree_of == b.worktree_of
+                && a.items.len() == b.items.len()
+                && a.items
+                    .iter()
+                    .zip(&b.items)
+                    .all(|(x, y)| (&x.path, x.kind, x.bytes) == (&y.path, y.kind, y.bytes))
+                && a.worktrees.len() == b.worktrees.len()
+                && a.worktrees.iter().zip(&b.worktrees).all(|(x, y)| {
+                    (&x.path, &x.main_repo, x.bytes) == (&y.path, &y.main_repo, y.bytes)
+                })
+        })
+}
+
 /// Adds `snapshot` to the history, then applies retention as of `snapshot.taken_at`.
 ///
-/// A snapshot's `fs_free` always belongs to its `taken_at`. So when the projects are identical
-/// to the newest snapshot of the root and free space differs from that snapshot's stored value
-/// by less than [`FREE_SPACE_STEP`], nothing is added: the newest snapshot only gets a new
-/// `last_seen_at` and `unreadable`. Comparing with the stored value, not the last scan, means
-/// slow drift still adds a snapshot once it adds up.
+/// A snapshot's `fs_free` always belongs to its `taken_at`. So when the snapshot has the
+/// [`same_sizes`] as the newest snapshot of the root and free space differs from that
+/// snapshot's stored value by less than [`FREE_SPACE_STEP`], nothing is added: the newest
+/// snapshot takes the new projects and agents, so modified times and branches stay current,
+/// plus a new `last_seen_at` and `unreadable`. Its `taken_at` and `fs_free` stay. Comparing
+/// with the stored value, not the last scan, means slow drift still adds a snapshot once it
+/// adds up.
 ///
 /// Writers hold an exclusive lock on `history.lock` and replace the file through a rename,
 /// so a reader never sees a half-written file.
@@ -109,11 +140,13 @@ pub fn save(path: &Path, snapshot: Snapshot) -> Result<Saved> {
     let previous = latest.as_deref().cloned();
     let added = match latest {
         Some(latest)
-            if latest.projects == snapshot.projects
+            if same_sizes(latest, &snapshot)
                 && latest.fs_free.abs_diff(snapshot.fs_free) < FREE_SPACE_STEP =>
         {
             latest.last_seen_at = latest.last_seen_at.max(snapshot.last_seen_at);
             latest.unreadable = snapshot.unreadable;
+            latest.projects = snapshot.projects;
+            latest.agents = snapshot.agents;
             false
         }
         _ => {
