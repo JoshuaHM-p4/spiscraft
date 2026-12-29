@@ -287,7 +287,7 @@ fn builtin_agents_get_items_from_their_rules() {
     write(&gemini.join("antigravity-cli/conversations/c.pb"), 200_000);
     write(&gemini.join("antigravity-cli/state.db"), 20_000);
 
-    let specs = agents::specs(&home);
+    let specs = agents::specs(&home, &[]);
     let snap = scan(
         &resolve_root(&projects).unwrap(),
         Some(&specs),

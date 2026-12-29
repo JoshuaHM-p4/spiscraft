@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::config::{CustomAgent, expand_tilde};
 use crate::model::Kind;
 use crate::scan::AgentSpec;
 
@@ -300,18 +301,30 @@ fn spec(name: &str, roots: Vec<PathBuf>, mut rules: Vec<(PathBuf, Kind)>) -> Age
     }
 }
 
-/// Every built-in agent, with paths below `home` and the environment.
-pub fn specs(home: &Path) -> Vec<AgentSpec> {
-    BUILTINS
+/// Every built-in agent, with paths below `home` and the environment, then the agents from the
+/// config file. A custom agent with a built-in name replaces that agent, rules included.
+pub fn specs(home: &Path, custom: &[CustomAgent]) -> Vec<AgentSpec> {
+    let custom_spec = |c: &CustomAgent| {
+        let roots = c.paths.iter().map(|p| expand_tilde(p, home)).collect();
+        spec(&c.name, roots, Vec::new())
+    };
+    let builtins = BUILTINS
         .iter()
-        .map(|b| {
-            let roots = b.roots.iter().map(|&loc| resolve(loc, home)).collect();
-            let rules = b
-                .rules
-                .iter()
-                .map(|&(loc, kind)| (resolve(loc, home), kind))
-                .collect();
-            spec(b.name, roots, rules)
-        })
-        .collect()
+        .map(|b| match custom.iter().find(|c| c.name == b.name) {
+            Some(c) => custom_spec(c),
+            None => {
+                let roots = b.roots.iter().map(|&loc| resolve(loc, home)).collect();
+                let rules = b
+                    .rules
+                    .iter()
+                    .map(|&(loc, kind)| (resolve(loc, home), kind))
+                    .collect();
+                spec(b.name, roots, rules)
+            }
+        });
+    let added = custom
+        .iter()
+        .filter(|c| BUILTINS.iter().all(|b| b.name != c.name))
+        .map(custom_spec);
+    builtins.chain(added).collect()
 }

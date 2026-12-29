@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod config;
 pub mod diff;
 pub mod format;
 pub mod history;

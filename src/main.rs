@@ -6,11 +6,12 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
 use spiscraft::agents;
+use spiscraft::config::{self, Config};
 use spiscraft::diff::{Diff, diff};
 use spiscraft::format::{age, delta, parse_duration, size};
 use spiscraft::history::{self, Baseline, baseline_at, home_dir};
 use spiscraft::model::{Snapshot, unix_now};
-use spiscraft::scan::{Progress, resolve_root, scan};
+use spiscraft::scan::{AgentSpec, Progress, resolve_root, scan};
 
 mod tui;
 
@@ -73,10 +74,27 @@ fn run(cli: Cli) -> Result<()> {
     };
     let root = resolve_root(&root)?;
     let history_path = history::default_path()?;
+    let (config, warnings) = Config::load(&config::default_path()?);
+    let home = home_dir()?;
+    let agents = config
+        .agents
+        .then(|| agents::specs(&home, &config.custom_agents));
     match cli.command {
-        None => tui::run(root, history_path, Some(agents::specs(&home_dir()?))),
-        Some(Command::Scan { quiet }) => scan_command(&root, &history_path, quiet),
-        Some(Command::Diff { since }) => diff_command(&root, &history_path, since),
+        None => tui::run(root, history_path, agents),
+        Some(Command::Scan { quiet }) => {
+            warn_all(&warnings);
+            scan_command(&root, agents.as_deref(), &history_path, quiet)
+        }
+        Some(Command::Diff { since }) => {
+            warn_all(&warnings);
+            diff_command(&root, &history_path, since)
+        }
+    }
+}
+
+fn warn_all(warnings: &[String]) {
+    for warning in warnings {
+        eprintln!("spiscraft: {warning}");
     }
 }
 
@@ -89,12 +107,13 @@ fn warn_corrupt(count: usize, path: &Path) {
     }
 }
 
-fn scan_command(root: &Path, history_path: &Path, quiet: bool) -> Result<()> {
-    let snapshot = scan(
-        root,
-        Some(&agents::specs(&home_dir()?)),
-        &Progress::default(),
-    )?;
+fn scan_command(
+    root: &Path,
+    agents: Option<&[AgentSpec]>,
+    history_path: &Path,
+    quiet: bool,
+) -> Result<()> {
+    let snapshot = scan(root, agents, &Progress::default())?;
     let saved = history::save(history_path, snapshot.clone())?;
     warn_corrupt(saved.corrupt, history_path);
     if quiet {
