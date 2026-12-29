@@ -3,8 +3,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use projwatch::model::{Kind, MIB, ROOT_FILES, Snapshot};
-use projwatch::scan::{Progress, resolve_root, scan};
+use spiscraft::model::{Kind, MIB, ROOT_FILES, Snapshot};
+use spiscraft::scan::{Progress, resolve_root, scan};
 
 fn write(path: &Path, bytes: usize) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();

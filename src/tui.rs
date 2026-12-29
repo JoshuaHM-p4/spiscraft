@@ -13,11 +13,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
-use projwatch::diff::{Diff, ProjectDiff, diff};
-use projwatch::format::{age, delta, size};
-use projwatch::history::{self, Baseline, History, baseline_at};
-use projwatch::model::{Kind, Snapshot, unix_now};
-use projwatch::scan::{Progress, scan};
+use spiscraft::diff::{Diff, ProjectDiff, diff};
+use spiscraft::format::{age, delta, size};
+use spiscraft::history::{self, Baseline, History, baseline_at};
+use spiscraft::model::{Kind, Snapshot, unix_now};
+use spiscraft::scan::{Progress, scan};
 
 const DAY: i64 = 86_400;
 
@@ -496,7 +496,7 @@ impl App {
             Some(rel) => format!("~/{}", rel.display()),
             None => root.into_owned(),
         };
-        let mut first = vec![Span::styled("projwatch ", bold), Span::raw(root)];
+        let mut first = vec![Span::styled("spiscraft ", bold), Span::raw(root)];
         let mut second = Vec::new();
         match &self.scan {
             ScanState::Idle => {}

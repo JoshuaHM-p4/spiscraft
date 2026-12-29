@@ -23,13 +23,13 @@ pub fn home_dir() -> Result<PathBuf> {
         .context("HOME is not set")
 }
 
-/// `$XDG_STATE_HOME/projwatch/history.jsonl`, with `~/.local/state` when it is unset.
+/// `$XDG_STATE_HOME/spiscraft/history.jsonl`, with `~/.local/state` when it is unset.
 pub fn default_path() -> Result<PathBuf> {
     let state = match std::env::var_os("XDG_STATE_HOME").map(PathBuf::from) {
         Some(dir) if dir.is_absolute() => dir,
         _ => home_dir()?.join(".local/state"),
     };
-    Ok(state.join("projwatch/history.jsonl"))
+    Ok(state.join("spiscraft/history.jsonl"))
 }
 
 #[derive(Debug, Default)]

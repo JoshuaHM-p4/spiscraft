@@ -1,9 +1,9 @@
 use std::fs;
 
-use projwatch::diff::{Change, ItemDiff, diff};
-use projwatch::history::{Baseline, baseline_at, load, save};
-use projwatch::model::{Item, Kind, MIB, Project, SNAPSHOT_VERSION, Snapshot};
-use projwatch::scan::{Progress, resolve_root, scan};
+use spiscraft::diff::{Change, ItemDiff, diff};
+use spiscraft::history::{Baseline, baseline_at, load, save};
+use spiscraft::model::{Item, Kind, MIB, Project, SNAPSHOT_VERSION, Snapshot};
+use spiscraft::scan::{Progress, resolve_root, scan};
 
 const DAY: i64 = 86_400;
 const HOUR: i64 = 3_600;
@@ -242,7 +242,7 @@ fn an_unchanged_scan_updates_last_seen_instead_of_adding() {
     fs::write(tree.path().join("app/node_modules/x.js"), vec![1u8; 50_000]).unwrap();
     let root = resolve_root(tree.path()).unwrap();
     let state = tempfile::tempdir().unwrap();
-    let path = state.path().join("projwatch/history.jsonl");
+    let path = state.path().join("spiscraft/history.jsonl");
 
     let first = scan(&root, &Progress::default()).unwrap();
     let mut second = scan(&root, &Progress::default()).unwrap();

@@ -5,11 +5,11 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
-use projwatch::diff::{Diff, diff};
-use projwatch::format::{age, delta, parse_duration, size};
-use projwatch::history::{self, Baseline, baseline_at, home_dir};
-use projwatch::model::{Snapshot, unix_now};
-use projwatch::scan::{Progress, resolve_root, scan};
+use spiscraft::diff::{Diff, diff};
+use spiscraft::format::{age, delta, parse_duration, size};
+use spiscraft::history::{self, Baseline, baseline_at, home_dir};
+use spiscraft::model::{Snapshot, unix_now};
+use spiscraft::scan::{Progress, resolve_root, scan};
 
 mod tui;
 
@@ -52,7 +52,7 @@ fn main() -> ExitCode {
         // A reader such as `head` closed the pipe; that is not a failure.
         Err(err) if is_broken_pipe(&err) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("projwatch: {err:#}");
+            eprintln!("spiscraft: {err:#}");
             ExitCode::FAILURE
         }
     }
@@ -82,7 +82,7 @@ fn run(cli: Cli) -> Result<()> {
 fn warn_corrupt(count: usize, path: &Path) {
     if count > 0 {
         eprintln!(
-            "projwatch: skipped {count} unreadable line(s) in {}",
+            "spiscraft: skipped {count} unreadable line(s) in {}",
             path.display()
         );
     }
@@ -140,7 +140,7 @@ fn diff_command(root: &Path, history_path: &Path, since: i64) -> Result<()> {
     let root_name = root.to_string_lossy();
     let snapshots = history.of_root(&root_name);
     let Some(&current) = snapshots.last() else {
-        bail!("no snapshots of {root_name} yet; run `projwatch scan` first");
+        bail!("no snapshots of {root_name} yet; run `spiscraft scan` first");
     };
     let now = unix_now();
     let baseline = baseline_at(&snapshots, now - since).context("history has no snapshots")?;

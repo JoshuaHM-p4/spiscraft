@@ -1,0 +1,8 @@
+[Unit]
+Description=Record disk usage of projects (spiscraft)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.cargo/bin/spiscraft scan --quiet
+Nice=19
+IOSchedulingClass=idle

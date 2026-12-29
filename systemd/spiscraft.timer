@@ -1,5 +1,5 @@
 [Unit]
-Description=Run projwatch every 30 minutes
+Description=Run spiscraft every 30 minutes
 
 [Timer]
 OnStartupSec=5min
