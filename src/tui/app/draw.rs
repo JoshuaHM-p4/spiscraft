@@ -7,7 +7,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget, Wrap};
 
-use super::{App, ScanState};
+use super::{App, Overlay, ScanState};
 use crate::charts::{
     BrailleGraph, ChartStyle, KindsChart, Legend, LegendForm, Meter, Scale, StackedArea,
     StackedBars, Treemap, bar_frame, draw_bar,
@@ -61,16 +61,16 @@ fn width(spans: &[Span]) -> u16 {
 /// The rounded box of a panel with its titles in the borders, btop style. Each title group
 /// sits between `┐` and `┌` on the top border and between `┘` and `└` on the bottom one.
 /// Groups that do not fit are left out, the right ones first. Returns the inside.
-struct PanelBox {
+pub(super) struct PanelBox {
     color: Color,
-    top_left: Vec<Vec<Span<'static>>>,
-    top_right: Vec<Vec<Span<'static>>>,
-    bottom_left: Vec<Vec<Span<'static>>>,
-    bottom_right: Vec<Vec<Span<'static>>>,
+    pub(super) top_left: Vec<Vec<Span<'static>>>,
+    pub(super) top_right: Vec<Vec<Span<'static>>>,
+    pub(super) bottom_left: Vec<Vec<Span<'static>>>,
+    pub(super) bottom_right: Vec<Vec<Span<'static>>>,
 }
 
 impl PanelBox {
-    fn new(color: Color) -> PanelBox {
+    pub(super) fn new(color: Color) -> PanelBox {
         PanelBox {
             color,
             top_left: Vec::new(),
@@ -80,7 +80,7 @@ impl PanelBox {
         }
     }
 
-    fn draw(self, buf: &mut Buffer, area: Rect) -> Rect {
+    pub(super) fn draw(self, buf: &mut Buffer, area: Rect) -> Rect {
         let area = area.intersection(buf.area);
         if area.width < 2 || area.height < 2 {
             return Rect::new(area.x, area.y, 0, 0);
@@ -185,6 +185,18 @@ impl App {
         }
         if let Some(rect) = areas.footer {
             self.draw_footer(buf, rect);
+        }
+        match &mut self.overlay {
+            Overlay::None => {}
+            Overlay::Menu(menu) => {
+                let menu = menu.clone();
+                self.draw_menu(buf, area, &menu);
+            }
+            Overlay::Help(help) => {
+                let mut help = *help;
+                self.draw_help(buf, area, &mut help);
+                self.overlay = Overlay::Help(help);
+            }
         }
     }
 
@@ -333,7 +345,7 @@ impl App {
         }
     }
 
-    fn plain(&self, text: impl Into<String>, lit: bool) -> Span<'static> {
+    pub(super) fn plain(&self, text: impl Into<String>, lit: bool) -> Span<'static> {
         let t = &self.theme;
         let style = if lit {
             Style::new().fg(t.title).add_modifier(Modifier::BOLD)
@@ -829,7 +841,7 @@ impl App {
         }
     }
 
-    fn baseline_label(&self) -> &'static str {
+    pub(super) fn baseline_label(&self) -> &'static str {
         match self.config.baseline {
             Baseline::Last => "last scan",
             Baseline::Day => "1 day",
@@ -946,7 +958,7 @@ impl App {
     }
 
     fn warning_count(&self) -> usize {
-        self.warnings.len() + self.key_warnings.len()
+        self.warnings.len() + self.theme_warnings.len() + self.key_warnings.len()
     }
 
     fn baseline(&self) -> Option<&Snapshot> {

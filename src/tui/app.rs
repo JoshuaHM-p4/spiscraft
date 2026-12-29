@@ -17,6 +17,7 @@ use crate::model::Snapshot;
 use crate::theme::Theme;
 
 mod draw;
+mod menu;
 
 const DAY: i64 = 86_400;
 /// How long the change animation plays.
@@ -36,8 +37,10 @@ pub struct Setup {
     /// The name `theme` was loaded under.
     pub theme_name: String,
     pub theme: Theme,
-    /// Problems found in the config file and the theme.
+    /// Problems found in the config file.
     pub warnings: Vec<String>,
+    /// Problems found in the theme.
+    pub theme_warnings: Vec<String>,
     /// Unix seconds.
     pub now: i64,
     /// Seconds the local time is ahead of UTC.
@@ -54,6 +57,13 @@ pub enum Effect {
     Rescan,
     /// Show this project directory: load its history and scan it.
     Open(PathBuf),
+}
+
+/// What covers the panels.
+enum Overlay {
+    None,
+    Menu(menu::Menu),
+    Help(menu::Help),
 }
 
 /// The change animation: bars and change text go from the baseline to now.
@@ -84,9 +94,12 @@ pub struct App {
     /// The config as last loaded or saved, to tell whether quitting must save.
     saved: Config,
     config_path: PathBuf,
+    theme_name: String,
     theme: Theme,
     warnings: Vec<String>,
+    theme_warnings: Vec<String>,
     key_warnings: Vec<String>,
+    overlay: Overlay,
     bindings: Bindings,
     /// The first `g` of `gg` was pressed.
     g_pending: bool,
@@ -133,9 +146,12 @@ impl App {
             saved: setup.config.clone(),
             config: setup.config,
             config_path: setup.config_path,
+            theme_name: setup.theme_name,
             theme: setup.theme,
             warnings: setup.warnings,
+            theme_warnings: setup.theme_warnings,
             key_warnings,
+            overlay: Overlay::None,
             bindings,
             g_pending: false,
             source: Source::Projects,
@@ -277,6 +293,14 @@ impl App {
     pub fn handle_key(&mut self, event: KeyEvent) -> Option<Effect> {
         self.status = None;
         let key = Key::from_event(event);
+        match std::mem::replace(&mut self.overlay, Overlay::None) {
+            Overlay::Menu(menu) => return self.menu_key(menu, key),
+            Overlay::Help(help) => {
+                self.help_key(help, key);
+                return None;
+            }
+            Overlay::None => {}
+        }
         let action = self.bindings.action(key);
         if action.is_none() && key == GG && self.bindings.gg() {
             if std::mem::take(&mut self.g_pending) {
@@ -326,6 +350,8 @@ impl App {
             }
             Action::Widen => self.config.split = (self.config.split + 5).min(*SPLIT.end()),
             Action::Rescan => return Some(Effect::Rescan),
+            Action::Menu => self.open_menu(),
+            Action::Help => self.overlay = Overlay::Help(menu::Help::default()),
             Action::Quit => return Some(self.quit()),
             _ => {}
         }

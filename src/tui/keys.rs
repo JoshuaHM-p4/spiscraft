@@ -207,6 +207,7 @@ actions! {
     Widen "widen" ["]"] "widen the left column",
     Rescan "rescan" ["r"] "scan again",
     Menu "menu" ["m"] "open or close the menu",
+    Restore "restore_key" ["x"] "in the menu's keys, give an action back its default keys",
     Help "help" ["?"] "open or close help",
     Quit "quit" ["q" "ctrl+c"] "quit",
 }

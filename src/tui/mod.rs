@@ -55,8 +55,6 @@ pub fn run(start: Start) -> Result<()> {
     let colorterm = std::env::var("COLORTERM").ok();
     let theme_name = theme::effective_name(&start.config.theme, colorterm.as_deref()).to_owned();
     let (theme, theme_warnings) = theme::load(&theme_name, config_dir);
-    let mut warnings = start.warnings;
-    warnings.extend(theme_warnings);
     let mut app = App::new(Setup {
         snapshots: of_root(&history, &start.root),
         root: start.root,
@@ -64,7 +62,8 @@ pub fn run(start: Start) -> Result<()> {
         config_path: start.config_path.clone(),
         theme_name,
         theme,
-        warnings,
+        warnings: start.warnings,
+        theme_warnings,
         now: unix_now(),
         utc_offset: utc_offset(),
     });

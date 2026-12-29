@@ -68,6 +68,7 @@ fn harness(snapshots: Vec<Snapshot>, config: Config) -> Harness {
         theme_name: "default".to_owned(),
         theme: default_theme(),
         warnings: Vec::new(),
+        theme_warnings: Vec::new(),
         now: NOW,
         utc_offset: 0,
     });
@@ -183,9 +184,9 @@ fn a_key_from_the_config_replaces_the_default() {
 
 #[test]
 fn two_actions_on_one_key_warn_and_the_later_loses_it() {
-    let mut h = harness(three_projects(), keys(&[("rescan", "x"), ("quit", "x")]));
+    let mut h = harness(three_projects(), keys(&[("rescan", "y"), ("quit", "y")]));
     assert!(h.screen(160, 45).last().unwrap().contains("1 warning"));
-    assert_eq!(h.press(&["x"]), Some(Effect::Rescan));
+    assert_eq!(h.press(&["y"]), Some(Effect::Rescan));
     assert_eq!(h.press(&["q"]), None);
 }
 
@@ -558,4 +559,47 @@ fn tab_shows_the_agents_and_says_when_a_snapshot_has_none() {
         "{text}"
     );
     assert!(text.contains("not measured in this snapshot"), "{text}");
+}
+
+#[test]
+fn the_menu_previews_a_theme_and_saves_the_config_when_it_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (terminal, _) = theme::load("terminal", dir.path());
+    let mut h = harness(three_projects(), Config::default());
+    assert_eq!(h.buffer(160, 45)[(0, 0)].fg, default_theme().disk_box);
+    h.press(&["m", "l"]);
+    assert_eq!(h.buffer(160, 45)[(0, 0)].fg, terminal.disk_box);
+    assert!(!h.config_path.exists());
+    h.press(&["m"]);
+    let (saved, warnings) = Config::load(&h.config_path);
+    assert_eq!(warnings, Vec::<String>::new());
+    assert_eq!(saved.theme, "terminal");
+}
+
+#[test]
+fn the_menu_refuses_a_missing_project_directory_and_says_why() {
+    let mut h = harness(three_projects(), Config::default());
+    h.press(&["m", "G", "enter"]);
+    let typed: Vec<String> = "/no/such/dir".chars().map(String::from).collect();
+    let typed: Vec<&str> = typed.iter().map(String::as_str).collect();
+    h.press(&typed);
+    assert_eq!(h.press(&["enter"]), None);
+    let text = h.screen(160, 45).join("\n");
+    assert!(text.contains("Cannot open /no/such/dir"), "{text}");
+    assert!(text.contains("No such file or directory"), "{text}");
+}
+
+#[test]
+fn the_menu_refuses_a_key_another_action_has_and_names_it() {
+    let mut h = harness(three_projects(), Config::default());
+    h.press(&["m", "tab", "enter", "k"]);
+    let text = h.screen(160, 45).join("\n");
+    assert!(
+        text.contains("k is already the key of up; choose another"),
+        "{text}"
+    );
+    h.press(&["enter", "n", "m"]);
+    h.press(&["n"]);
+    assert!(h.selected().starts_with("beta"), "{}", h.selected());
+    assert_eq!(Config::load(&h.config_path).0.keys["down"], "n");
 }
