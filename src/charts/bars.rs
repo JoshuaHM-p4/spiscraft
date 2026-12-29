@@ -225,7 +225,8 @@ fn layout<'a>(
 }
 
 /// Draws `frame` on every row of `area`, with segment names on the middle row when `names`
-/// is true and a segment has room for its name.
+/// is true and a segment has room for its name. A name that the growth marker would cut
+/// starts after the marker, or is left out when it no longer fits.
 pub fn draw_bar(buf: &mut Buffer, frame: &BarFrame, area: Rect, style: &ChartStyle, names: bool) {
     let rows = area.top()..area.bottom();
     for y in rows.clone() {
@@ -263,27 +264,35 @@ pub fn draw_bar(buf: &mut Buffer, frame: &BarFrame, area: Rect, style: &ChartSty
             }
         }
     }
+    let marker = match frame.ghost {
+        Some(Ghost::Grew { at }) if area.width > 0 => Some((at / 8).min(u32::from(area.width) - 1)),
+        _ => None,
+    };
     let middle = area.y + area.height / 2;
     let mut start = 0u32;
     for (piece, &end) in frame.pieces.iter().zip(&ends) {
         let first = start.div_ceil(8);
-        let room = (end / 8).saturating_sub(first);
+        let last = (end / 8).max(first);
         start = end;
-        if names && text_width(piece.name) + 2 <= room as u16 {
+        let name_width = u32::from(text_width(piece.name));
+        let mut from = first + 1;
+        if let Some(c) = marker.filter(|c| (from..from + name_width).contains(c)) {
+            from = c + 1;
+        }
+        if names && from + name_width < last {
             let style = Style::new().fg(contrast(piece.color)).bg(piece.color);
             put(
                 buf,
-                area.x + first as u16 + 1,
+                area.x + from as u16,
                 middle,
                 piece.name,
-                room as u16 - 1,
+                (last - from) as u16,
                 style,
             );
         }
     }
-    match frame.ghost {
-        Some(Ghost::Grew { at }) if area.width > 0 => {
-            let c = (at / 8).min(u32::from(area.width) - 1);
+    match (frame.ghost, marker) {
+        (Some(Ghost::Grew { at }), Some(c)) => {
             let symbol = if at - c * 8 >= 4 { "▕" } else { "▏" };
             let under = piece_at(at).map(|k| frame.pieces[k].color);
             for y in rows {
@@ -294,7 +303,7 @@ pub fn draw_bar(buf: &mut Buffer, frame: &BarFrame, area: Rect, style: &ChartSty
                 }
             }
         }
-        Some(Ghost::Shrank { from, to }) => {
+        (Some(Ghost::Shrank { from, to }), _) => {
             let hatch = Style::new().fg(style.shrink).add_modifier(Modifier::DIM);
             for c in from.div_ceil(8)..to.div_ceil(8).min(u32::from(area.width)) {
                 for y in rows.clone() {

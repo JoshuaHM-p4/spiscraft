@@ -164,6 +164,27 @@ fn grown_row_marks_the_old_total() {
 }
 
 #[test]
+fn a_name_under_the_growth_marker_moves_past_it_or_gives_way() {
+    let grown_from = |old: u64| {
+        let rows = [row(
+            "scratch",
+            vec![seg("large file", GREEN, 18), seg("other", BLUE, 2)],
+            Some(then(vec![seg("large file", GREEN, old)])),
+        )];
+        let buf = render_bars(&rows, Scale::Each, 1.0, 20, 3);
+        (text(&buf, 1), buf)
+    };
+
+    let (bar, buf) = grown_from(3);
+    assert_eq!(bar, "   ▏large file      ");
+    assert_eq!(buf[(3, 1)].fg, GROW);
+
+    let (bar, buf) = grown_from(8);
+    assert_eq!(bar, "        ▏           ");
+    assert_eq!(buf[(8, 1)].fg, GROW);
+}
+
+#[test]
 fn shrunk_row_hatches_what_it_left() {
     let mut shrunk = then(vec![seg("a", RED, 4)]);
     shrunk.grew = false;
