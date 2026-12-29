@@ -16,6 +16,9 @@ shrink = "#9ece6a"
 meter_start = "#9ece6a"
 meter_mid = "#e0af68"
 meter_end = "#f7768e"
+wordmark_lit = "#7aa2f7"
+wordmark_edge = "#5571ad"
+wordmark_unlit = "#3b4261"
 
 [kinds]
 node_modules = "#f7768e"

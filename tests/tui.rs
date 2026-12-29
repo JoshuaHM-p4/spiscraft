@@ -6,6 +6,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::Color;
 use spiscraft::config::{Config, GraphSymbol};
 use spiscraft::model::{Item, Kind, MIB, Project, SNAPSHOT_VERSION, Snapshot};
 use spiscraft::theme::{self, Theme};
@@ -660,6 +661,56 @@ fn the_menu_shows_the_wordmark_only_when_the_window_is_wide_enough() {
     let narrow = h.screen(140, 45).join("\n");
     assert!(narrow.contains(" spiscraft "), "{narrow}");
     assert!(!narrow.contains("▄▄▄▄▄"), "{narrow}");
+}
+
+/// The distinct foreground colours of the wordmark's glyphs in the menu at 160x45, and the
+/// distinct backgrounds other than the terminal's behind them, each sorted.
+fn wordmark_colors(h: &mut Harness) -> (Vec<Color>, Vec<Color>) {
+    let buf = h.buffer(160, 45);
+    let screen = lines(&buf);
+    let top = screen.iter().position(|l| l.contains("▄▄▄▄▄")).unwrap() as u16;
+    // The wordmark is 144 columns wide and centred.
+    let left = (160 - 144) / 2;
+    let (mut fgs, mut bgs) = (Vec::new(), Vec::new());
+    for y in top..top + 12 {
+        for x in left..left + 144 {
+            let cell = &buf[(x, y)];
+            if cell.symbol() == " " {
+                continue;
+            }
+            fgs.push(cell.fg);
+            if cell.bg != Color::Reset {
+                bgs.push(cell.bg);
+            }
+        }
+    }
+    for colors in [&mut fgs, &mut bgs] {
+        colors.sort_by_key(|c| format!("{c:?}"));
+        colors.dedup();
+    }
+    (fgs, bgs)
+}
+
+#[test]
+fn the_wordmark_takes_its_colours_from_the_theme_and_follows_a_theme_change() {
+    let mut h = harness(three_projects(), Config::default());
+    h.press(&["m"]);
+    let lit = Color::Rgb(0x56, 0xd3, 0x64);
+    let edge = Color::Rgb(0x3c, 0x94, 0x46);
+    let unlit = Color::Rgb(0x48, 0x4f, 0x58);
+    assert_eq!(
+        wordmark_colors(&mut h),
+        (vec![edge, unlit, lit], vec![edge])
+    );
+    // The next theme is terminal, which draws it in the ANSI colours the art was made in.
+    h.press(&["l"]);
+    assert_eq!(
+        wordmark_colors(&mut h),
+        (
+            vec![Color::DarkGray, Color::Green, Color::LightGreen],
+            vec![Color::Green]
+        )
+    );
 }
 
 /// A project whose items are `(path, MiB, modified)`, all of kind other.

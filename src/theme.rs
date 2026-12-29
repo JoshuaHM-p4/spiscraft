@@ -49,6 +49,12 @@ pub struct Theme {
     pub meter_start: Color,
     pub meter_mid: Color,
     pub meter_end: Color,
+    /// The wordmark's lit segments.
+    pub wordmark_lit: Color,
+    /// The shading along the edges of lit segments.
+    pub wordmark_edge: Color,
+    /// The wordmark's unlit segments.
+    pub wordmark_unlit: Color,
     kinds: [Color; Kind::ALL.len()],
 }
 
@@ -76,6 +82,9 @@ impl Theme {
             "meter_start" => &mut self.meter_start,
             "meter_mid" => &mut self.meter_mid,
             "meter_end" => &mut self.meter_end,
+            "wordmark_lit" => &mut self.wordmark_lit,
+            "wordmark_edge" => &mut self.wordmark_edge,
+            "wordmark_unlit" => &mut self.wordmark_unlit,
             _ => return None,
         })
     }
@@ -149,6 +158,27 @@ impl Theme {
             }
         }
     }
+
+    /// btop has no wordmark, so its highlight colour lights it, a darker shade of that edges
+    /// it, and the inactive colour draws the unlit segments.
+    fn wordmark_from_btop(&mut self) {
+        self.wordmark_lit = self.hi_fg;
+        self.wordmark_edge = darker(self.hi_fg);
+        self.wordmark_unlit = self.inactive_fg;
+    }
+}
+
+/// The share of each channel that [`darker`] keeps.
+const EDGE_SHADE: f64 = 0.7;
+
+/// A darker shade of an RGB colour. Other colours have no channels to scale and stay as
+/// they are.
+fn darker(color: Color) -> Color {
+    let Color::Rgb(r, g, b) = color else {
+        return color;
+    };
+    let shade = |c: u8| (f64::from(c) * EDGE_SHADE).round() as u8;
+    Color::Rgb(shade(r), shade(g), shade(b))
 }
 
 /// The contrast ratio spiscraft wants between inactive text and the background.
@@ -305,6 +335,9 @@ fn default_theme() -> Theme {
         meter_start: Color::Reset,
         meter_mid: Color::Reset,
         meter_end: Color::Reset,
+        wordmark_lit: Color::Reset,
+        wordmark_edge: Color::Reset,
+        wordmark_unlit: Color::Reset,
         kinds: [Color::Reset; Kind::ALL.len()],
     };
     theme.apply_toml(BUILTIN[0].1, "default", &mut Vec::new());
@@ -376,6 +409,7 @@ pub fn load(name: &str, config_dir: &Path) -> (Theme, Vec<String>) {
             Some((text, path)) => {
                 theme.apply_btop(&text, &path.display().to_string(), &mut warnings);
                 theme.lift_inactive();
+                theme.wordmark_from_btop();
             }
             None => warnings.push(format!("no btop theme named {btop:?}; using default")),
         }

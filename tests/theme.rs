@@ -126,6 +126,7 @@ title = 196
 hi_fg = "white"
 selected_bg = "#12345"
 inactive_fg = 300
+wordmark_lit = "bright-magenta"
 bogus = "red"
 
 [kinds]
@@ -143,10 +144,13 @@ nope = "red"
     assert_eq!(mine.title, Color::Indexed(196));
     assert_eq!(mine.hi_fg, Color::Gray);
     assert_eq!(mine.kind(Kind::Git), Color::Rgb(0xab, 0xcd, 0xef));
+    assert_eq!(mine.wordmark_lit, Color::LightMagenta);
     // Bad and missing slots keep the default's colour.
     assert_eq!(mine.selected_bg, default.selected_bg);
     assert_eq!(mine.inactive_fg, default.inactive_fg);
     assert_eq!(mine.grow, default.grow);
+    assert_eq!(mine.wordmark_edge, default.wordmark_edge);
+    assert_eq!(mine.wordmark_unlit, default.wordmark_unlit);
     assert_eq!(mine.kind(Kind::Media), default.kind(Kind::Media));
     assert_eq!(warnings.len(), 4, "{warnings:?}");
     for key in ["selected_bg", "inactive_fg", "bogus", "nope"] {
@@ -191,6 +195,24 @@ theme[hi_fg]=""
 }
 
 #[test]
+fn a_btop_theme_lights_the_wordmark_in_its_highlight_and_leaves_unlit_segments_inactive() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path().join("spiscraft");
+    let btop = dir.path().join("btop/themes");
+    fs::create_dir_all(&btop).unwrap();
+    fs::write(
+        btop.join("ember.theme"),
+        "theme[main_bg]=\"#000000\"\ntheme[hi_fg]=\"#f08040\"\ntheme[inactive_fg]=\"#808080\"\n",
+    )
+    .unwrap();
+    let (ember, _) = theme::load("btop:ember", &config_dir);
+    assert_eq!(ember.wordmark_lit, Color::Rgb(0xf0, 0x80, 0x40));
+    // The edge keeps 70% of each channel of the highlight.
+    assert_eq!(ember.wordmark_edge, Color::Rgb(168, 90, 45));
+    assert_eq!(ember.wordmark_unlit, Color::Rgb(0x80, 0x80, 0x80));
+}
+
+#[test]
 fn an_unknown_theme_gives_default_and_a_warning() {
     let dir = tempfile::tempdir().unwrap();
     let config_dir = dir.path().join("spiscraft");
@@ -225,5 +247,6 @@ fn a_btop_theme_with_inactive_text_near_its_background_is_lifted_until_it_reads(
     let (clear, _) = theme::load("btop:clear", &config_dir);
     // 60% of the way from #282828 to #a89984 is the first tenth that reaches 3:1 on #1d2021.
     assert_eq!(dim.inactive_fg, Color::Rgb(0x75, 0x6c, 0x5f));
+    assert_eq!(dim.wordmark_unlit, Color::Rgb(0x75, 0x6c, 0x5f));
     assert_eq!(clear.inactive_fg, Color::Rgb(0x77, 0x76, 0x7b));
 }

@@ -652,7 +652,7 @@ impl App {
     /// The menu's title lines: the wordmark when the window has room for it, otherwise the
     /// name.
     fn menu_header(&self, area: Rect) -> Vec<Line<'static>> {
-        let lines = wordmark::lines();
+        let lines = wordmark::lines(&self.theme);
         let tall = lines.len() as u16 + MENU_ROWS;
         if area.width >= wordmark::WIDTH + 2 && area.height >= tall {
             return lines;

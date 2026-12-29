@@ -16,6 +16,9 @@ shrink = "bright-green"
 meter_start = "green"
 meter_mid = "yellow"
 meter_end = "red"
+wordmark_lit = "bright-green"
+wordmark_edge = "green"
+wordmark_unlit = "bright-black"
 
 [kinds]
 node_modules = "red"
