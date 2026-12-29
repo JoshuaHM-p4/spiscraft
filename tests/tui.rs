@@ -531,3 +531,31 @@ fn a_change_animates_once_and_then_the_app_waits() {
     h.press(&["."]);
     assert_eq!(h.app.next_frame(start), None);
 }
+
+#[test]
+fn tab_shows_the_agents_and_says_when_a_snapshot_has_none() {
+    let mut with_agents = three_projects();
+    with_agents[0].agents = Some(vec![
+        project(
+            "Claude Code",
+            &[("~/.claude/projects", Kind::Sessions, 700)],
+        ),
+        project("Cursor", &[("~/.cursor/extensions", Kind::Plugins, 90)]),
+    ]);
+    let mut h = harness(with_agents, Config::default());
+    h.press(&["tab"]);
+    assert!(h.selected().starts_with("Claude Code"), "{}", h.selected());
+    h.press(&["j"]);
+    assert!(h.selected().starts_with("Cursor"), "{}", h.selected());
+    h.press(&["tab"]);
+    assert!(h.selected().starts_with("alpha"), "{}", h.selected());
+
+    let mut h = harness(three_projects(), Config::default());
+    h.press(&["tab"]);
+    let text = h.screen(160, 45).join("\n");
+    assert!(
+        text.contains("This snapshot did not measure AI agents."),
+        "{text}"
+    );
+    assert!(text.contains("not measured in this snapshot"), "{text}");
+}

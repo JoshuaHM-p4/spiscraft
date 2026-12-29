@@ -303,6 +303,7 @@ impl App {
             Action::In => self.go_in(),
             Action::Out => self.go_out(),
             Action::Tree => self.toggle_tree(),
+            Action::Source => self.source = self.source.other(),
             Action::Sort => self.sort = self.sort.next(),
             Action::Reverse => self.reverse = !self.reverse,
             Action::Baseline => {

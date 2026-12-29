@@ -10,7 +10,7 @@ use ratatui::widgets::{Paragraph, Widget, Wrap};
 use super::{App, ScanState};
 use crate::charts::{
     BrailleGraph, ChartStyle, KindsChart, Legend, LegendForm, Meter, Scale, StackedArea,
-    StackedBars, Treemap,
+    StackedBars, Treemap, bar_frame, draw_bar,
 };
 use crate::config::{self, Baseline, Chart, Panel};
 use crate::format::{age, delta, local_day, size};
@@ -298,9 +298,10 @@ impl App {
         }
     }
 
-    /// Rows the agents panel would like inside its box.
+    /// Rows the agents panel would like inside its box: one per agent.
     fn agent_rows_wanted(&self) -> u16 {
-        0
+        let agents = self.current().and_then(|s| s.agents.as_ref());
+        agents.map_or(1, |a| u16::try_from(a.len()).unwrap_or(u16::MAX).max(1))
     }
 
     /// A panel title whose letter of the panel's key is lit in the theme's hotkey colour.
@@ -494,7 +495,7 @@ impl App {
         let mut title = self.hot("chart", Action::Chart, true);
         title.push(self.plain(format!(" · {} · {what}", chart.key()), true));
         panel.top_left.push(title);
-        if chart == Chart::Bars {
+        if chart == Chart::Bars && scope == Scope::All {
             let scale = format!("scale {}", self.config.scale.key());
             panel.top_right.push(self.hot(&scale, Action::Scale, true));
         }
@@ -573,9 +574,10 @@ impl App {
                         selected_path.and_then(|p| paths.iter().position(|&q| q == p)),
                     ),
                 };
-                let scale = match self.config.scale {
-                    config::Scale::Each => Scale::Each,
-                    config::Scale::Shared => Scale::Shared,
+                // An item is one kind, so only a shared scale tells its bars apart.
+                let scale = match (self.config.scale, scope) {
+                    (_, Scope::Entry(_)) | (config::Scale::Shared, _) => Scale::Shared,
+                    (config::Scale::Each, Scope::All) => Scale::Each,
                 };
                 let widget = StackedBars {
                     rows: &bars,
@@ -636,11 +638,95 @@ impl App {
     }
 
     fn draw_agents(&self, buf: &mut Buffer, area: Rect) {
-        let mut panel = PanelBox::new(self.theme.agents_box);
+        let t = &self.theme;
+        let mut panel = PanelBox::new(t.agents_box);
         panel
             .top_left
             .push(self.hot("agents", Action::Agents, true));
-        panel.draw(buf, area);
+        let agents = self.current().and_then(|s| s.agents.as_deref());
+        if let Some(agents) = agents {
+            let total = agents.iter().map(Project::total).sum();
+            panel.top_right.push(vec![self.plain(size(total), false)]);
+        }
+        let inner = panel.draw(buf, area);
+        if inner.is_empty() {
+            return;
+        }
+        let dim = Style::new().fg(t.inactive_fg);
+        let Some(agents) = agents else {
+            let text = "not measured in this snapshot";
+            buf.set_stringn(inner.x, inner.y, text, usize::from(inner.width), dim);
+            return;
+        };
+        let mut sorted: Vec<&Project> = agents.iter().collect();
+        sorted.sort_by_key(|p| std::cmp::Reverse(p.total()));
+        let height = usize::from(inner.height);
+        let shown = if sorted.len() > height {
+            height.saturating_sub(1)
+        } else {
+            sorted.len()
+        };
+        let names = sorted[..shown].iter().map(|p| p.name.as_str());
+        let name_width = names
+            .map(|n| width(&[Span::raw(n)]))
+            .max()
+            .unwrap_or(0)
+            .min(18);
+        let sizes: Vec<String> = sorted[..shown].iter().map(|p| size(p.total())).collect();
+        let size_width = sizes
+            .iter()
+            .map(|s| width(&[Span::raw(s.as_str())]))
+            .max()
+            .unwrap_or(0);
+        let bar_width = inner.width.saturating_sub(name_width + size_width + 4);
+        let full = sorted.first().map_or(0, |p| p.total());
+        let base = self.baseline().and_then(|b| b.agents.as_deref());
+        let style = chart_style(t);
+        let progress = self.progress();
+        let under_cursor = match self.source {
+            Source::Agents => {
+                let rows = self.rows();
+                top_entry(&rows, self.cursor(&rows)).map(str::to_owned)
+            }
+            Source::Projects => None,
+        };
+        for (i, (agent, value)) in sorted[..shown].iter().zip(&sizes).enumerate() {
+            let y = inner.y + i as u16;
+            let lit = under_cursor.as_deref() == Some(agent.name.as_str());
+            let name_style = if lit {
+                Style::new()
+                    .fg(t.selected_fg)
+                    .bg(t.selected_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(t.main_fg)
+            };
+            let name = Span::styled(agent.name.clone(), name_style);
+            buf.set_span(inner.x, y, &name, name_width);
+            let now = plot::kinds_of(agent, t);
+            let old = base.and_then(|b| b.iter().find(|a| a.name == agent.name));
+            let then = old
+                .filter(|o| o.total().abs_diff(agent.total()) >= MIB)
+                .map(|o| plot::kinds_of(o, t));
+            if bar_width > 0 {
+                let frame = bar_frame(&now, then.as_deref(), full, bar_width, progress, &style);
+                let at = Rect::new(inner.x + name_width + 2, y, bar_width, 1);
+                draw_bar(buf, &frame, at, &style, false);
+            }
+            let value = Span::styled(value.clone(), Style::new().fg(t.main_fg));
+            let x = inner.right() - width(std::slice::from_ref(&value));
+            buf.set_span(x, y, &value, size_width);
+        }
+        if shown < sorted.len() {
+            let more = format!("{} more", sorted.len() - shown);
+            buf.set_stringn(
+                inner.x,
+                inner.y + shown as u16,
+                more,
+                usize::from(inner.width),
+                dim,
+            );
+        }
     }
 
     fn draw_projects(&mut self, buf: &mut Buffer, area: Rect) {

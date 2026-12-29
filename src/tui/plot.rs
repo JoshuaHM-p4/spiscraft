@@ -51,6 +51,11 @@ fn segments(bytes: &[u64; Kind::ALL.len()], theme: &Theme) -> Vec<Segment> {
         .collect()
 }
 
+/// The bytes per kind of one project or agent, in [`Kind::ALL`] order.
+pub fn kinds_of(project: &Project, theme: &Theme) -> Vec<Segment> {
+    segments(&by_kind([project]), theme)
+}
+
 /// The projects or agents `scope` covers in `snapshot`.
 fn scoped<'a>(snapshot: &'a Snapshot, source: Source, scope: Scope) -> Vec<&'a Project> {
     let all = group(snapshot, source).iter();
