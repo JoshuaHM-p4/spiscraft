@@ -40,24 +40,43 @@ pub struct Diff {
     pub free: i64,
     /// Every project in either snapshot, by name, changed or not.
     pub projects: Vec<ProjectDiff>,
+    /// Every agent in either snapshot, like `projects`. `None` when either snapshot did not
+    /// measure agents, so an old baseline never shows every agent as new.
+    pub agents: Option<Vec<ProjectDiff>>,
 }
 
 impl Diff {
     pub fn project(&self, name: &str) -> Option<&ProjectDiff> {
         self.projects.iter().find(|p| p.name == name)
     }
+
+    pub fn agent(&self, name: &str) -> Option<&ProjectDiff> {
+        self.agents.as_ref()?.iter().find(|p| p.name == name)
+    }
 }
 
-/// Matches projects by name and items by project and path.
+/// Matches projects and agents by name, and items by project or agent and path.
 pub fn diff(old: &Snapshot, new: &Snapshot) -> Diff {
+    let agents = match (&old.agents, &new.agents) {
+        (Some(old), Some(new)) => Some(group_diffs(old, new)),
+        _ => None,
+    };
+    Diff {
+        free: new.fs_free as i64 - old.fs_free as i64,
+        projects: group_diffs(&old.projects, &new.projects),
+        agents,
+    }
+}
+
+fn group_diffs(old: &[Project], new: &[Project]) -> Vec<ProjectDiff> {
     let mut pairs: BTreeMap<&str, (Option<&Project>, Option<&Project>)> = BTreeMap::new();
-    for p in &old.projects {
+    for p in old {
         pairs.entry(&p.name).or_default().0 = Some(p);
     }
-    for p in &new.projects {
+    for p in new {
         pairs.entry(&p.name).or_default().1 = Some(p);
     }
-    let projects = pairs
+    pairs
         .into_iter()
         .map(|(name, (old, new))| ProjectDiff {
             name: name.to_owned(),
@@ -67,11 +86,7 @@ pub fn diff(old: &Snapshot, new: &Snapshot) -> Diff {
             },
             items: item_diffs(old.map_or(&[], |p| &p.items), new.map_or(&[], |p| &p.items)),
         })
-        .collect();
-    Diff {
-        free: new.fs_free as i64 - old.fs_free as i64,
-        projects,
-    }
+        .collect()
 }
 
 fn item_diffs(old: &[Item], new: &[Item]) -> Vec<ItemDiff> {

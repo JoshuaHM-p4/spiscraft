@@ -13,6 +13,7 @@ fn item(path: &str, kind: Kind, bytes: u64) -> Item {
         path: path.into(),
         kind,
         bytes,
+        modified: 0,
     }
 }
 
@@ -20,6 +21,7 @@ fn project(name: &str, items: Vec<Item>) -> Project {
     Project {
         name: name.into(),
         worktree_of: None,
+        branch: None,
         items,
         worktrees: Vec::new(),
     }
@@ -35,6 +37,7 @@ fn snapshot(root: &str, taken_at: i64, projects: Vec<Project>) -> Snapshot {
         fs_total: 100 * MIB,
         unreadable: 0,
         projects,
+        agents: None,
     }
 }
 
@@ -147,6 +150,46 @@ fn diff_reports_grown_new_removed_and_hides_small_item_changes() {
     let same = d.project("same").unwrap();
     assert_eq!(same.change.delta(), 0);
     assert!(same.items.is_empty());
+}
+
+#[test]
+fn agents_diff_only_when_both_snapshots_measured_them() {
+    let projects = || vec![project("p", vec![item("", Kind::Other, 5 * MIB)])];
+    let old = snapshot("/r", 0, projects());
+    let mut new = snapshot("/r", HOUR, projects());
+    new.agents = Some(vec![project(
+        "Codex",
+        vec![item("~/.codex/sessions", Kind::Sessions, 40 * MIB)],
+    )]);
+
+    // The baseline did not measure agents, so none of them shows up as new.
+    assert_eq!(diff(&old, &new).agents, None);
+
+    let mut measured = old.clone();
+    measured.agents = Some(vec![project(
+        "Codex",
+        vec![item("~/.codex/sessions", Kind::Sessions, 10 * MIB)],
+    )]);
+    let d = diff(&measured, &new);
+    let codex = d.agent("Codex").unwrap();
+    assert_eq!(
+        codex.change,
+        Change {
+            old: Some(10 * MIB),
+            new: Some(40 * MIB)
+        }
+    );
+    assert_eq!(
+        codex.items,
+        vec![ItemDiff {
+            path: "~/.codex/sessions".into(),
+            kind: Kind::Sessions,
+            change: Change {
+                old: Some(10 * MIB),
+                new: Some(40 * MIB)
+            }
+        }]
+    );
 }
 
 #[test]

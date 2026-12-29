@@ -110,6 +110,7 @@ pub fn scan(root: &Path, progress: &Progress) -> Result<Snapshot> {
         fs_total: fs.f_blocks * fs.f_frsize,
         unreadable: walker.unreadable.into_inner(),
         projects,
+        agents: None,
     })
 }
 
@@ -525,6 +526,7 @@ impl Walker<'_> {
                 let worktree = Worktree {
                     path: rel.clone(),
                     main_repo,
+                    branch: None,
                     bytes: 0,
                 };
                 tally.worktrees.push((project, worktree));
@@ -613,6 +615,7 @@ fn assemble(names: Vec<String>, tallies: Vec<Tally>) -> Vec<Project> {
         .map(|name| Project {
             name,
             worktree_of: None,
+            branch: None,
             items: Vec::new(),
             worktrees: Vec::new(),
         })
@@ -623,6 +626,7 @@ fn assemble(names: Vec<String>, tallies: Vec<Tally>) -> Vec<Project> {
                 path: path.to_string(),
                 kind,
                 bytes,
+                modified: 0,
             });
         }
     }
