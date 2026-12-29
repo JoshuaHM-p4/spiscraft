@@ -12,7 +12,7 @@ use crate::charts::{
     ChartStyle, Graph, KindsChart, Legend, LegendForm, Meter, Scale, StackedArea, StackedBars,
     Symbol, Treemap, bar_frame, draw_bar,
 };
-use crate::config::{self, Baseline, Chart, Panel};
+use crate::config::{self, Baseline, Chart, GraphSymbol, Panel};
 use crate::format::{age, delta, local_day, size};
 use crate::model::{GIB, MIB, Project, Snapshot};
 use crate::theme::Theme;
@@ -39,8 +39,8 @@ struct Areas {
     footer: Option<Rect>,
 }
 
-/// The chart colours of `theme`.
-pub(super) fn chart_style(theme: &Theme) -> ChartStyle {
+/// The chart colours of `theme`, drawn in `symbol`.
+pub(super) fn chart_style(theme: &Theme, symbol: GraphSymbol) -> ChartStyle {
     ChartStyle {
         fg: theme.main_fg,
         inactive: theme.inactive_fg,
@@ -50,7 +50,11 @@ pub(super) fn chart_style(theme: &Theme) -> ChartStyle {
         grow: theme.grow,
         shrink: theme.shrink,
         meter: [theme.meter_start, theme.meter_mid, theme.meter_end],
-        symbol: Symbol::default(),
+        symbol: match symbol {
+            GraphSymbol::Braille => Symbol::Braille,
+            GraphSymbol::Block => Symbol::Block,
+            GraphSymbol::Tty => Symbol::Tty,
+        },
     }
 }
 
@@ -379,7 +383,7 @@ impl App {
         let meter_width = (x + w).saturating_sub(at + 5);
         Meter {
             ratio,
-            style: chart_style(t),
+            style: chart_style(t, self.config.graph_symbol),
         }
         .render(Rect::new(at, y, meter_width, 1), buf);
         at += meter_width;
@@ -440,7 +444,7 @@ impl App {
         Graph {
             series: &shifted,
             max: Some((high - floor) * 2.0),
-            style: chart_style(t),
+            style: chart_style(t, self.config.graph_symbol),
         }
         .render(area, buf);
     }
@@ -518,7 +522,7 @@ impl App {
             return;
         }
         let theme = &self.theme;
-        let style = chart_style(theme);
+        let style = chart_style(theme, self.config.graph_symbol);
         let source = self.source;
         if plot::group(current, source).is_empty() {
             let text = format!("no {} to chart", source.name());
@@ -594,7 +598,7 @@ impl App {
                     rows: &bars,
                     scale,
                     progress,
-                    names: false,
+                    names: self.config.bar_names,
                     style,
                 };
                 let mut state = self.bars;
@@ -609,7 +613,7 @@ impl App {
                     segments: &now,
                     then: then.as_deref(),
                     progress,
-                    names: false,
+                    names: self.config.bar_names,
                     format: &size,
                     style,
                 }
@@ -694,7 +698,7 @@ impl App {
         let bar_width = inner.width.saturating_sub(name_width + size_width + 4);
         let full = sorted.first().map_or(0, |p| p.total());
         let base = self.baseline().and_then(|b| b.agents.as_deref());
-        let style = chart_style(t);
+        let style = chart_style(t, self.config.graph_symbol);
         let progress = self.progress();
         let under_cursor = match self.source {
             Source::Agents => {
@@ -786,7 +790,7 @@ impl App {
         }
         let look = table::Look {
             theme: &self.theme,
-            chart: chart_style(&self.theme),
+            chart: chart_style(&self.theme, self.config.graph_symbol),
             tree: self.config.tree,
             now: self.now,
             utc_offset: self.utc_offset,

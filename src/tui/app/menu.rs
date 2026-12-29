@@ -11,7 +11,7 @@ use ratatui::widgets::{Clear, Paragraph, Widget, Wrap};
 
 use super::draw::PanelBox;
 use super::{App, Effect, cycle};
-use crate::config::{Baseline, Chart, Panel, SPLIT, Scale};
+use crate::config::{Baseline, Chart, GraphSymbol, Panel, SPLIT, Scale};
 use crate::history::home_dir;
 use crate::model::Kind;
 use crate::setup::resolve_dir;
@@ -51,6 +51,8 @@ enum Setting {
     ThemeBackground,
     Chart,
     Scale,
+    GraphSymbol,
+    BarNames,
     Baseline,
     Tree,
     Animations,
@@ -60,11 +62,13 @@ enum Setting {
     Root,
 }
 
-const SETTINGS: [Setting; 14] = [
+const SETTINGS: [Setting; 16] = [
     Setting::Theme,
     Setting::ThemeBackground,
     Setting::Chart,
     Setting::Scale,
+    Setting::GraphSymbol,
+    Setting::BarNames,
     Setting::Baseline,
     Setting::Tree,
     Setting::Animations,
@@ -84,6 +88,8 @@ impl Setting {
             Setting::ThemeBackground => "theme background",
             Setting::Chart => "chart",
             Setting::Scale => "bar scale",
+            Setting::GraphSymbol => "graph symbol",
+            Setting::BarNames => "names in bars",
             Setting::Baseline => "compare with",
             Setting::Tree => "tree view",
             Setting::Animations => "animations",
@@ -380,6 +386,11 @@ impl App {
             Setting::ThemeBackground => c.theme_background = !c.theme_background,
             Setting::Chart => c.chart = cycle(Chart::ALL, c.chart, step(Chart::ALL.len())),
             Setting::Scale => c.scale = cycle(Scale::ALL, c.scale, step(Scale::ALL.len())),
+            Setting::GraphSymbol => {
+                let by = step(GraphSymbol::ALL.len());
+                c.graph_symbol = cycle(GraphSymbol::ALL, c.graph_symbol, by);
+            }
+            Setting::BarNames => c.bar_names = !c.bar_names,
             Setting::Baseline => {
                 c.baseline = cycle(Baseline::ALL, c.baseline, step(Baseline::ALL.len()));
                 self.compare();
@@ -419,6 +430,8 @@ impl App {
             }
             Setting::Chart => c.chart.key().to_owned(),
             Setting::Scale => c.scale.key().to_owned(),
+            Setting::GraphSymbol => c.graph_symbol.key().to_owned(),
+            Setting::BarNames => on_off(c.bar_names).to_owned(),
             Setting::Baseline => self.baseline_label().to_owned(),
             Setting::Tree => on_off(c.tree).to_owned(),
             Setting::Animations => on_off(c.animations).to_owned(),

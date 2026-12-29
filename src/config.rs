@@ -53,6 +53,11 @@ keyed! {
 }
 
 keyed! {
+    /// The characters bars and graphs are drawn with, named as in btop.
+    GraphSymbol { Braille = "braille", Block = "block", Tty = "tty" }
+}
+
+keyed! {
     /// A panel the user can hide.
     Panel { Disk = "disk", Chart = "chart", Agents = "agents", Projects = "projects" }
 }
@@ -79,6 +84,9 @@ pub struct Config {
     pub scale: Scale,
     pub baseline: Baseline,
     pub chart: Chart,
+    pub graph_symbol: GraphSymbol,
+    /// Write segment names on the bars.
+    pub bar_names: bool,
     /// Width of the left column in percent, within [`SPLIT`].
     pub split: u8,
     pub hidden_panels: Vec<Panel>,
@@ -101,6 +109,8 @@ impl Default for Config {
             scale: Scale::Each,
             baseline: Baseline::Day,
             chart: Chart::Bars,
+            graph_symbol: GraphSymbol::Braille,
+            bar_names: false,
             split: 45,
             hidden_panels: Vec::new(),
             keys: BTreeMap::new(),
@@ -142,10 +152,13 @@ fn expected(key: &str) -> Option<String> {
     Some(match key {
         "root" => "a path".to_owned(),
         "theme" => "a theme name".to_owned(),
-        "theme_background" | "tree" | "animations" | "agents" => "true or false".to_owned(),
+        "theme_background" | "tree" | "animations" | "agents" | "bar_names" => {
+            "true or false".to_owned()
+        }
         "scale" => format!("one of {}", choices(Scale::ALL, Scale::key)),
         "baseline" => format!("one of {}", choices(Baseline::ALL, Baseline::key)),
         "chart" => format!("one of {}", choices(Chart::ALL, Chart::key)),
+        "graph_symbol" => format!("one of {}", choices(GraphSymbol::ALL, GraphSymbol::key)),
         "split" => format!("a whole number from {} to {}", SPLIT.start(), SPLIT.end()),
         "hidden_panels" => format!("a list of panels: {}", choices(Panel::ALL, Panel::key)),
         "keys" => "a table of action = \"key\" strings".to_owned(),
@@ -232,6 +245,11 @@ impl Config {
                 "scale" => set(value.as_str().and_then(Scale::from_key), &mut c.scale),
                 "baseline" => set(value.as_str().and_then(Baseline::from_key), &mut c.baseline),
                 "chart" => set(value.as_str().and_then(Chart::from_key), &mut c.chart),
+                "graph_symbol" => set(
+                    value.as_str().and_then(GraphSymbol::from_key),
+                    &mut c.graph_symbol,
+                ),
+                "bar_names" => set(value.as_bool(), &mut c.bar_names),
                 "split" => {
                     let split = value.as_integer().and_then(|n| u8::try_from(n).ok());
                     set(split.filter(|n| SPLIT.contains(n)), &mut c.split)
@@ -286,6 +304,8 @@ impl Config {
         t.insert("scale".into(), self.scale.key().into());
         t.insert("baseline".into(), self.baseline.key().into());
         t.insert("chart".into(), self.chart.key().into());
+        t.insert("graph_symbol".into(), self.graph_symbol.key().into());
+        t.insert("bar_names".into(), self.bar_names.into());
         t.insert("split".into(), i64::from(self.split).into());
         let panels: Vec<Value> = self.hidden_panels.iter().map(|p| p.key().into()).collect();
         t.insert("hidden_panels".into(), panels.into());

@@ -6,7 +6,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use spiscraft::config::Config;
+use spiscraft::config::{Config, GraphSymbol};
 use spiscraft::model::{Item, Kind, MIB, Project, SNAPSHOT_VERSION, Snapshot};
 use spiscraft::theme::{self, Theme};
 use spiscraft::tui::{App, Effect, Setup};
@@ -594,6 +594,32 @@ fn the_menu_previews_a_theme_and_saves_the_config_when_it_closes() {
     let (saved, warnings) = Config::load(&h.config_path);
     assert_eq!(warnings, Vec::<String>::new());
     assert_eq!(saved.theme, "terminal");
+}
+
+#[test]
+fn choosing_another_graph_symbol_in_the_menu_redraws_the_bars_in_it() {
+    let mut h = harness(three_projects(), Config::default());
+    let count = |screen: &[String], glyph: char| {
+        screen
+            .iter()
+            .map(|line| line.chars().filter(|&c| c == glyph).count())
+            .sum::<usize>()
+    };
+    let before = h.screen(160, 45);
+    assert!(count(&before, '⣿') > 0);
+    assert_eq!(count(&before, '█'), 0);
+    h.press(&["m", "j", "j", "j", "j", "l"]);
+    let menu = h.screen(160, 45).join("\n");
+    assert!(menu.contains("graph symbol"), "{menu}");
+    assert!(menu.contains("block"), "{menu}");
+    h.press(&["m"]);
+    let after = h.screen(160, 45);
+    assert_eq!(count(&after, '⣿'), 0);
+    assert!(count(&after, '█') > 0);
+    assert_eq!(
+        Config::load(&h.config_path).0.graph_symbol,
+        GraphSymbol::Block
+    );
 }
 
 #[test]
