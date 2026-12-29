@@ -681,7 +681,7 @@ impl App {
             .map(|n| width(&[Span::raw(n)]))
             .max()
             .unwrap_or(0)
-            .min(18);
+            .min(22);
         let sizes: Vec<String> = sorted[..shown].iter().map(|p| size(p.total())).collect();
         let size_width = sizes
             .iter()

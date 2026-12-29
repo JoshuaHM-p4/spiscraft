@@ -562,6 +562,25 @@ fn tab_shows_the_agents_and_says_when_a_snapshot_has_none() {
 }
 
 #[test]
+fn the_agents_panel_shows_names_whole_up_to_22_cells() {
+    let mut with_agents = three_projects();
+    with_agents[0].agents = Some(vec![
+        project(
+            "Playwright browsers",
+            &[("~/.cache/ms-playwright", Kind::Runtime, 900)],
+        ),
+        project(
+            "An agent with a long name",
+            &[("~/.long", Kind::Sessions, 100)],
+        ),
+    ]);
+    let mut h = harness(with_agents, Config::default());
+    let text = h.screen(160, 45).join("\n");
+    assert!(text.contains("Playwright browsers "), "{text}");
+    assert!(text.contains("An agent with a long n "), "{text}");
+}
+
+#[test]
 fn the_menu_previews_a_theme_and_saves_the_config_when_it_closes() {
     let dir = tempfile::tempdir().unwrap();
     let (terminal, _) = theme::load("terminal", dir.path());
