@@ -14,6 +14,7 @@ use spiscraft::tui::{App, Effect, Setup};
 const ROOT: &str = "/work";
 const NOW: i64 = 1_798_560_000;
 const HOUR: i64 = 3_600;
+const DAY: i64 = 86_400;
 
 fn project(name: &str, items: &[(&str, Kind, u64)]) -> Project {
     Project {
@@ -633,4 +634,102 @@ fn the_menu_shows_the_wordmark_only_when_the_window_is_wide_enough() {
     let narrow = h.screen(140, 45).join("\n");
     assert!(narrow.contains(" spiscraft "), "{narrow}");
     assert!(!narrow.contains("▄▄▄▄▄"), "{narrow}");
+}
+
+/// A project whose items are `(path, MiB, modified)`, all of kind other.
+fn dated(name: &str, items: &[(&str, u64, i64)]) -> Project {
+    let mut p = project(
+        name,
+        &items
+            .iter()
+            .map(|&(path, mib, _)| (path, Kind::Other, mib))
+            .collect::<Vec<_>>(),
+    );
+    for (item, &(_, _, modified)) in p.items.iter_mut().zip(items) {
+        item.modified = modified;
+    }
+    p
+}
+
+/// The app comparing `now`, scanned an hour ago, with `base`, scanned two days ago, settled.
+fn compared(base: Vec<Project>, now: Vec<Project>) -> Harness {
+    let still = Config {
+        animations: false,
+        ..Config::default()
+    };
+    harness(
+        vec![snapshot(NOW - 2 * DAY, base), snapshot(NOW - HOUR, now)],
+        still,
+    )
+}
+
+/// The caption under the bar labelled `label` in the chart, `None` when the bar has none.
+fn caption(h: &mut Harness, label: &str) -> Option<String> {
+    let lines = h.screen(160, 45);
+    let row = lines
+        .iter()
+        .position(|l| l.starts_with(&format!("│{label} ")))
+        .unwrap_or_else(|| panic!("no bar {label:?} in\n{}", lines.join("\n")));
+    let chart = lines[row + 2].split('│').nth(1).unwrap().trim_end();
+    chart.contains(" → ").then(|| chart.to_owned())
+}
+
+#[test]
+fn each_changed_bar_is_captioned_with_when_its_own_project_last_changed() {
+    let mut h = compared(
+        vec![
+            dated("alpha", &[("src", 100, NOW - 3 * DAY)]),
+            dated("beta", &[("src", 300, NOW - 4 * DAY)]),
+            dated("same", &[("src", 70, NOW - 6 * DAY)]),
+            dated("unknown", &[("src", 10, 0)]),
+            dated("gone", &[("src", 50, NOW - 5 * DAY)]),
+            dated("stale", &[("src", 10, NOW - 6 * DAY)]),
+            dated("backwards", &[("src", 10, NOW - 90 * 60)]),
+        ],
+        vec![
+            dated("alpha", &[("src", 300, NOW - 2 * HOUR)]),
+            dated("beta", &[("src", 100, NOW - 3 * HOUR)]),
+            dated("same", &[("src", 70, NOW - 6 * DAY)]),
+            dated("unknown", &[("src", 30, NOW - 5 * HOUR)]),
+            dated("fresh", &[("src", 20, NOW - 4 * HOUR)]),
+            dated("stale", &[("src", 30, 0)]),
+            dated("backwards", &[("src", 30, NOW - 6 * HOUR)]),
+        ],
+    );
+    let expected = [
+        ("alpha", Some("Dec 26 16:00:00 → Dec 29 14:00:00")),
+        ("beta", Some("Dec 25 16:00:00 → Dec 29 13:00:00")),
+        ("same", None),
+        ("unknown", Some("Dec 27 16:00:00 → Dec 29 11:00:00")),
+        ("fresh", Some("Dec 27 16:00:00 → Dec 29 12:00:00")),
+        ("gone", Some("Dec 24 16:00:00 → Dec 29 15:00:00")),
+        ("stale", Some("Dec 23 16:00:00 → Dec 29 15:00:00")),
+        ("backwards", Some("Dec 29 14:30:00 → Dec 29 15:00:00")),
+    ];
+    for (label, want) in expected {
+        assert_eq!(caption(&mut h, label).as_deref(), want, "{label}");
+    }
+}
+
+#[test]
+fn item_bars_are_captioned_with_when_their_own_item_last_changed() {
+    let mut h = compared(
+        vec![dated(
+            "app",
+            &[("src", 10, NOW - 3 * DAY), ("target", 100, NOW - 4 * DAY)],
+        )],
+        vec![dated(
+            "app",
+            &[("src", 40, NOW - 2 * HOUR), ("target", 300, NOW - 3 * HOUR)],
+        )],
+    );
+    h.press(&["l"]);
+    assert_eq!(
+        caption(&mut h, "src").as_deref(),
+        Some("Dec 26 16:00:00 → Dec 29 14:00:00")
+    );
+    assert_eq!(
+        caption(&mut h, "target").as_deref(),
+        Some("Dec 25 16:00:00 → Dec 29 13:00:00")
+    );
 }

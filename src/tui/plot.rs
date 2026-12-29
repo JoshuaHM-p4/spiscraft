@@ -2,7 +2,7 @@
 
 use crate::charts::{BarRow, Layer, LegendEntry, Sample, Segment, Then, TreemapNode};
 use crate::format::{delta, local_time, size};
-use crate::model::{Kind, MIB, Project, Snapshot};
+use crate::model::{Item, Kind, MIB, Project, Snapshot};
 use crate::theme::Theme;
 use crate::tui::list::Source;
 
@@ -95,23 +95,34 @@ pub fn legend(
         .collect()
 }
 
-/// The baseline picture of a bar whose total moved by at least [`MOVED`].
+/// The baseline picture of a bar whose total moved by at least [`MOVED`], captioned with when
+/// the row last changed in `base` and in `current`. A `*_modified` is the row's newest mtime
+/// there, `None` when the row is missing. A missing or unknown time falls back to that
+/// snapshot's `taken_at`, and so does a time now older than the time then.
 fn then(
     now_total: u64,
     then_segments: Vec<Segment>,
+    then_modified: Option<i64>,
+    now_modified: Option<i64>,
     current: &Snapshot,
     base: &Snapshot,
     utc_offset: i32,
 ) -> Option<Then> {
     let old: u64 = then_segments.iter().map(|s| s.value).sum();
     let moved = now_total as i64 - old as i64;
-    (moved.unsigned_abs() >= MOVED).then(|| Then {
-        segments: then_segments,
-        value_text: size(old),
-        delta_text: delta(moved),
-        grew: moved > 0,
-        caption_then: local_time(base.taken_at, utc_offset),
-        caption_now: local_time(current.taken_at, utc_offset),
+    (moved.unsigned_abs() >= MOVED).then(|| {
+        let then_at = then_modified.filter(|&t| t > 0).unwrap_or(base.taken_at);
+        let now_at = now_modified
+            .filter(|&t| t > 0 && t >= then_at)
+            .unwrap_or(current.taken_at);
+        Then {
+            segments: then_segments,
+            value_text: size(old),
+            delta_text: delta(moved),
+            grew: moved > 0,
+            caption_then: local_time(then_at, utc_offset),
+            caption_now: local_time(now_at, utc_offset),
+        }
     })
 }
 
@@ -140,8 +151,16 @@ pub fn entry_bars(
                 value_text: value_text(now_total),
                 now: segments(&now_bytes, theme),
                 then: base.and_then(|base| {
-                    let old = segments(&by_kind(find(base, source, name)), theme);
-                    then(now_total.unwrap_or(0), old, current, base, utc_offset)
+                    let old = find(base, source, name);
+                    then(
+                        now_total.unwrap_or(0),
+                        segments(&by_kind(old), theme),
+                        old.map(Project::modified),
+                        now.map(Project::modified),
+                        current,
+                        base,
+                        utc_offset,
+                    )
                 }),
             }
         })
@@ -149,27 +168,23 @@ pub fn entry_bars(
 }
 
 /// One bar per item path of `entry` in `paths`, in that order, in the item's kind colour.
-pub fn item_bars(
-    current: &Snapshot,
-    base: Option<&Snapshot>,
+pub fn item_bars<'a>(
+    current: &'a Snapshot,
+    base: Option<&'a Snapshot>,
     source: Source,
     entry: &str,
     paths: &[&str],
     theme: &Theme,
     utc_offset: i32,
 ) -> Vec<BarRow> {
-    let item_of = |snapshot: &Snapshot, path: &str| {
+    let item_of = |snapshot: &'a Snapshot, path: &str| {
         let project = find(snapshot, source, entry)?;
-        project
-            .items
-            .iter()
-            .find(|i| i.path == path)
-            .map(|i| (i.kind, i.bytes))
+        project.items.iter().find(|i| i.path == path)
     };
-    let segment = |(kind, bytes): (Kind, u64)| Segment {
-        name: kind.label().to_owned(),
-        color: theme.kind(kind),
-        value: bytes,
+    let segment = |item: &Item| Segment {
+        name: item.kind.label().to_owned(),
+        color: theme.kind(item.kind),
+        value: item.bytes,
     };
     paths
         .iter()
@@ -177,11 +192,19 @@ pub fn item_bars(
             let now = item_of(current, path);
             BarRow {
                 label: item_label(path),
-                value_text: value_text(now.map(|(_, b)| b)),
+                value_text: value_text(now.map(|i| i.bytes)),
                 now: now.map(segment).into_iter().collect(),
                 then: base.and_then(|base| {
-                    let old = item_of(base, path).map(segment).into_iter().collect();
-                    then(now.map_or(0, |(_, b)| b), old, current, base, utc_offset)
+                    let old = item_of(base, path);
+                    then(
+                        now.map_or(0, |i| i.bytes),
+                        old.map(segment).into_iter().collect(),
+                        old.map(|i| i.modified),
+                        now.map(|i| i.modified),
+                        current,
+                        base,
+                        utc_offset,
+                    )
                 }),
             }
         })
